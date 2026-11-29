@@ -484,7 +484,7 @@ ngrok 隧道在容器内运行并提供公共 webhook URL，而不暴露 Fly 应
 
 使用推荐配置（`shared-cpu-2x`，2GB RAM）：
 
-- 根据使用情况约 $10-15/月
+- Fly.io 上约 $10-15/月，视使用情况而定
 - 免费套餐包含一些配额
 
 详情参见 [Fly.io 定价](https://fly.io/docs/about/pricing/)。

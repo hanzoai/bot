@@ -21,7 +21,7 @@ x-i18n:
 
 使用 Docker 在 Hetzner VPS 上运行持久的 HanzoBot Gateway 网关，带持久状态、内置二进制文件和安全的重启行为。
 
-如果你想要"约 $5 实现 HanzoBot 24/7"，这是最简单可靠的设置。
+如果你想在自己托管的 VM 上 24/7 运行 HanzoBot，这是最简单可靠的设置：约 $5/月的 Hetzner VPS，价格由 Hetzner 决定。
 Hetzner 定价会变化；选择最小的 Debian/Ubuntu VPS，如果遇到 OOM 再扩容。
 
 ## 我们在做什么（简单说明）？

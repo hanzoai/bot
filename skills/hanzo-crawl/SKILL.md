@@ -136,7 +136,7 @@ python3 {baseDir}/scripts/preview.py \
 
 ## Billing
 
-Crawl operations are billed per page crawled. Preview (markdown) operations are billed at a reduced rate. Usage is tracked automatically through the bot gateway.
+This skill states no price. Its scripts call `https://crawl.hanzo.ai` (or `HANZO_CRAWL_BASE_URL`) directly with the bearer in `HANZO_API_KEY`, so each call is made as that key's account. The calls do not pass through the bot gateway, and the gateway does not record them.
 
 ## Environment Variables
 

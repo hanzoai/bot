@@ -13,7 +13,7 @@ title: "GCP"
 
 Run a persistent HanzoBot Gateway on a GCP Compute Engine VM using Docker, with durable state, baked-in binaries, and safe restart behavior.
 
-If you want "HanzoBot 24/7 for ~$5-12/mo", this is a reliable setup on Google Cloud.
+If you want HanzoBot running 24/7 on a VM you host, this is a reliable setup: a Google Cloud VM costs about $5-12/mo, set by Google.
 Pricing varies by machine type and region; pick the smallest VM that fits your workload and scale up if you hit OOMs.
 
 ## What are we doing (simple terms)?

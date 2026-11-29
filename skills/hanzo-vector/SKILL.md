@@ -203,7 +203,7 @@ embedding = ai.embeddings.create(
 
 ## Billing
 
-Vector operations are billed per query (search) and per batch (upsert). Collection management operations are free. Usage is tracked automatically through the bot gateway.
+This skill states no price. Its script calls `https://vector.hanzo.ai` (or `HANZO_VECTOR_HOST`) directly, sending `HANZO_API_KEY` in the `api-key` header, so each call is made as that key's account. The calls do not pass through the bot gateway, and the gateway does not record them.
 
 ## Environment Variables
 

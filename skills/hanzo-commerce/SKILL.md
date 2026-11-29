@@ -30,12 +30,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 # Create product
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{
-    "name": "AI Agent Credits",
-    "price": 99.00,
-    "currency": "USD",
-    "description": "1000 agent execution credits"
-  }' "$COMMERCE_URL/api/products" | jq
+  -d '{"name": "Example product", "price": 25.00, "currency": "USD", "description": "An illustrative product, not a Hanzo price"}' \
+  "$COMMERCE_URL/api/products" | jq
 
 # Search products (via Meilisearch)
 curl -s "$COMMERCE_URL/api/products/search?q=agent" | jq
