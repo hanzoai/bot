@@ -363,6 +363,109 @@ Notes:
 - Isolated cron run sessions in `sessions.json` are pruned by `cron.sessionRetention` (default `24h`; set `false` to disable).
 - Override store path: `cron.store` in config.
 
+## Missed runs, sleep and restarts
+
+Cron runs inside the Gateway process. Nothing wakes a sleeping or powered-off
+device, so **a job only runs while the device is on and the Gateway is
+running**. The app's window does not need to be open. What happens to a slot
+that passes while the Gateway cannot run it:
+
+| Situation                                         | What happens                                                                                                                                                |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Device asleep through the slot (Gateway frozen)   | When the device wakes, the scheduler's next tick (within a minute) finds the slot due and applies the job's `catchUp` policy.                               |
+| Gateway stopped or device off through the slot    | On start, the Gateway applies the `catchUp` policy to the most recent missed slot.                                                                          |
+| Several slots missed (e.g. three mornings)        | **One** run, for the most recent slot. Older slots are not replayed one by one.                                                                             |
+| Gateway crashed mid-run                           | The interrupted run is not replayed on start; the job waits for its next slot.                                                                              |
+| Job paused (`enabled: false`) through the slot    | Nothing. Slots that fell while paused are declined, not missed: resuming, or restarting after resuming, does not replay them.                               |
+| Clock stepped backwards after a run (NTP on wake) | The slot that just ran is not run again.                                                                                                                    |
+| DST change                                        | `cron` schedules with `tz` follow wall-clock time: 07:00 stays 07:00. A time skipped by spring-forward runs once, an hour later; a repeated time runs once. |
+
+### `catchUp` policy
+
+```json
+{ "catchUp": { "mode": "latest", "maxLateMs": 10800000 } }
+```
+
+- `{ "mode": "latest" }` (the default when `catchUp` is absent): run once for the
+  most recent missed slot, however late.
+- `{ "mode": "latest", "maxLateMs": N }`: the same, but a slot more than `N` ms
+  late is recorded as `skipped` instead of run. Minimum `120000` (2 minutes).
+  A morning briefing that would start after lunch is stale; this is how you say so.
+- `{ "mode": "skip" }`: run only on time. A slot more than 2 minutes late is
+  recorded as `skipped`.
+
+A skipped slot is still a run-log entry, with `status: "skipped"` and an
+`error` that says why (`missed: the 2026-11-24T12:00:00.000Z run would have
+started 7h late; catch-up allows 3h`), so a missed run is visible rather than
+absent. A forced manual run (`cron.run` with `mode: "force"`) ignores `catchUp`.
+Patch with `"catchUp": null` to return to the default.
+
+## Token budget
+
+```json
+{ "budget": { "maxTokens": 100000, "windowMs": 86400000 } }
+```
+
+Before a run starts, the tokens the job's runs reported in the current window
+are compared with `maxTokens`. At or over the cap, the run is recorded as
+`skipped` with `budget: 104200 of 100000 tokens used in this window; the next
+window opens at …`. The window (default 24 hours, minimum 1 hour) starts at the
+first run after it last elapsed.
+
+- The cap gates the **start** of a run. The run that crosses the cap finishes.
+- It applies to forced manual runs too, because an agent can call `cron.run` itself.
+- Only isolated `agentTurn` jobs report usage, so `budget` is rejected on main-session jobs.
+- It counts tokens, not money. Billing for paid models is unchanged and separate.
+- Patch with `"budget": null` to remove the cap and its counters.
+
+## Run sources
+
+Each finished isolated run's run-log entry carries `sources`: the tool calls the
+run made, in order, as the agent runtime recorded them (tool name plus its
+one-line description of the arguments, such as a file path or URL). They are
+measured from the tool calls, not taken from the model's text, so they say what
+a result was built from. Exact repeats are collapsed; at most 50 are kept.
+Runs on CLI-backed providers report no sources.
+
+```json
+{
+  "status": "ok",
+  "summary": "…",
+  "sources": [
+    { "tool": "read", "detail": "~/.bot/workspace/memory/2026-11-24.md" },
+    { "tool": "memory_search", "detail": "open loops" }
+  ]
+}
+```
+
+## Morning briefing starter
+
+```bash
+bot cron briefing --at 07:00 --tz America/New_York
+```
+
+Creates an ordinary isolated cron job (it is not a second scheduler) that:
+
+- runs at the given local time, daily or `--weekdays`, with `staggerMs: 0`;
+- reads the workspace's daily notes, `USER.md`, `HEARTBEAT.md`, `MEMORY.md`
+  and memory search, plus any email or calendar tool the agent already has.
+  **No account is required**; without one, those sections are skipped and the
+  briefing says so;
+- keeps its result on the device (`delivery.mode: "none"`): it is in the run
+  log and the job's session, and nothing is sent anywhere;
+- skips a briefing that would start more than 3 hours late (`--max-late`);
+- is capped at 100,000 tokens per 24 hours (`--max-tokens`, or `--no-budget`).
+
+`--announce --channel <channel> --to <dest>` also sends it to a chat. A
+briefing that leaves the device does **not** read `MEMORY.md`, which the
+workspace template keeps out of shared contexts.
+
+The briefing's instructions tell the agent not to send, post or edit anything
+outside the workspace. That is an instruction, not an enforcement: tool calls
+that run commands still go through [exec approvals](/tools/exec-approvals), but
+messaging tools have no approval gate today. Restrict an agent's tools in its
+config if it must not be able to send.
+
 ## Retry policy
 
 When a job fails, HanzoBot classifies errors as **transient** (retryable) or **permanent** (disable immediately).

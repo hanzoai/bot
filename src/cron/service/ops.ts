@@ -1,5 +1,4 @@
 import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
-import type { CronServiceState } from "./state.js";
 import {
   applyJobPatch,
   computeJobNextRunAtMs,
@@ -11,12 +10,13 @@ import {
   recomputeNextRunsForMaintenance,
 } from "./jobs.js";
 import { locked } from "./locked.js";
+import type { CronServiceState } from "./state.js";
 import { ensureLoaded, persist, warnIfDisabled } from "./store.js";
 import {
   applyJobResult,
   armTimer,
   emit,
-  executeJobCoreWithTimeout,
+  executeGatedJobCore,
   runMissedJobs,
   stopTimer,
   wake,
@@ -270,7 +270,13 @@ export async function update(state: CronServiceState, id: string, patch: CronJob
     await ensureLoaded(state, { skipRecompute: true });
     const job = findJobOrThrow(state, id);
     const now = state.deps.nowMs();
+    const wasEnabled = job.enabled;
     applyJobPatch(job, patch, { defaultAgentId: state.deps.defaultAgentId });
+    if (!wasEnabled && job.enabled) {
+      // Slots that fell while the job was paused were not missed; they were
+      // declined. Restart catch-up reads this to leave them alone.
+      job.state.resumedAtMs = now;
+    }
     if (job.schedule.kind === "every") {
       const anchor = job.schedule.anchorMs;
       if (typeof anchor !== "number" || !Number.isFinite(anchor)) {
@@ -355,6 +361,13 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
       return { ok: true, ran: false, reason: "not-due" as const };
     }
 
+    // A "due" run answers the slot it is due for; a forced run answers none,
+    // so the catch-up policy and slot dedup leave it alone.
+    const slotAtMs =
+      mode === "force" || typeof job.state.nextRunAtMs !== "number"
+        ? undefined
+        : job.state.nextRunAtMs;
+
     // Reserve this run under lock, then execute outside lock so read ops
     // (`list`, `status`) stay responsive while the run is in progress.
     job.state.runningAtMs = now;
@@ -369,6 +382,7 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
       ran: true,
       jobId: job.id,
       startedAt: now,
+      slotAtMs,
       executionJob,
     } as const;
   });
@@ -382,10 +396,11 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
   const executionJob = prepared.executionJob;
   const startedAt = prepared.startedAt;
   const jobId = prepared.jobId;
+  const slotAtMs = prepared.slotAtMs;
 
-  let coreResult: Awaited<ReturnType<typeof executeJobCoreWithTimeout>>;
+  let coreResult: Awaited<ReturnType<typeof executeGatedJobCore>>;
   try {
-    coreResult = await executeJobCoreWithTimeout(state, executionJob);
+    coreResult = await executeGatedJobCore(state, executionJob, { slotAtMs });
   } catch (err) {
     coreResult = { status: "error", error: String(err) };
   }
@@ -407,6 +422,8 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
         delivered: coreResult.delivered,
         startedAt,
         endedAt,
+        slotAtMs,
+        usage: coreResult.usage,
       },
       { preserveSchedule: mode === "force" },
     );
@@ -422,6 +439,7 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
       deliveryError: job.state.lastDeliveryError,
       sessionId: coreResult.sessionId,
       sessionKey: coreResult.sessionKey,
+      sources: coreResult.sources,
       runAtMs: startedAt,
       durationMs: job.state.lastDurationMs,
       nextRunAtMs: job.state.nextRunAtMs,

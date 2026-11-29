@@ -1,14 +1,16 @@
 import type { Command } from "commander";
 import type { CronJob } from "../../cron/types.js";
-import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { danger } from "../../globals.js";
 import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
+import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { parsePositiveIntOrUndefined } from "../program/helpers.js";
 import {
   getCronChannelOptions,
   parseAt,
+  parseBudgetOptions,
+  parseCatchUpOptions,
   parseCronStaggerMs,
   parseDurationMs,
   printCronList,
@@ -96,6 +98,13 @@ export function registerCronAddCommand(cron: Command) {
       )
       .option("--account <id>", "Channel account id for delivery (multi-account setups)")
       .option("--best-effort-deliver", "Do not fail the job if delivery fails", false)
+      .option(
+        "--catch-up <mode>",
+        "Missed-slot policy: latest (run the most recent missed slot once) or skip",
+      )
+      .option("--max-late <duration>", "With --catch-up latest: skip a slot this late (e.g. 3h)")
+      .option("--max-tokens <n>", "Token cap per budget window (isolated agent jobs)")
+      .option("--budget-window <duration>", "Budget window length (default 24h)")
       .option("--json", "Output JSON", false)
       .action(async (opts: GatewayRpcOpts & Record<string, unknown>, cmd?: Command) => {
         try {
@@ -247,6 +256,9 @@ export function registerCronAddCommand(cron: Command) {
               ? opts.sessionKey.trim()
               : undefined;
 
+          const catchUp = parseCatchUpOptions(opts);
+          const budget = parseBudgetOptions(opts);
+
           const params = {
             name,
             description,
@@ -270,6 +282,8 @@ export function registerCronAddCommand(cron: Command) {
                   bestEffort: opts.bestEffortDeliver ? true : undefined,
                 }
               : undefined,
+            ...(catchUp ? { catchUp } : {}),
+            ...(budget ? { budget } : {}),
           };
 
           const res = await callGatewayFromCli("cron.add", opts, params);

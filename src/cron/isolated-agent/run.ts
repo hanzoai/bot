@@ -54,7 +54,8 @@ import {
   isExternalHookSession,
 } from "../../security/external-content.js";
 import { resolveCronDeliveryPlan } from "../delivery.js";
-import type { CronJob, CronRunOutcome, CronRunTelemetry } from "../types.js";
+import { buildCronRunSources } from "../run-policy.js";
+import type { CronJob, CronRunOutcome, CronRunSource, CronRunTelemetry } from "../types.js";
 import {
   dispatchCronDelivery,
   matchesMessagingToolDeliveryTarget,
@@ -268,10 +269,13 @@ export async function runCronIsolatedAgentTurn(params: {
       }
     });
   };
+  // Tool calls the agent runtime recorded for the run, once it has run.
+  let runSources: CronRunSource[] | undefined;
   const withRunSession = (
     result: Omit<RunCronAgentTurnResult, "sessionId" | "sessionKey">,
   ): RunCronAgentTurnResult => ({
     ...result,
+    ...(runSources ? { sources: runSources } : {}),
     sessionId: runSessionId,
     sessionKey: runSessionKey,
   });
@@ -607,6 +611,7 @@ export async function runCronIsolatedAgentTurn(params: {
     return withRunSession({ status: "error", error: "cron isolated run returned no result" });
   }
   const finalRunResult = runResult;
+  runSources = buildCronRunSources(finalRunResult.toolMetas);
   const payloads = finalRunResult.payloads ?? [];
 
   // Update token+model fields in the session store.

@@ -1,11 +1,11 @@
-import type { CronJob, CronSchedule } from "../../cron/types.js";
-import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { listChannelPlugins } from "../../channels/plugins/index.js";
 import { parseAbsoluteTimeMs } from "../../cron/parse.js";
 import { resolveCronStaggerMs } from "../../cron/stagger.js";
+import type { CronBudget, CronCatchUp, CronJob, CronSchedule } from "../../cron/types.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.ts";
 import { defaultRuntime } from "../../runtime.js";
 import { colorize, isRich, theme } from "../../terminal/theme.js";
+import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { callGatewayFromCli } from "../gateway-rpc.js";
 
 export const getCronChannelOptions = () =>
@@ -60,6 +60,60 @@ export function parseDurationMs(input: string): number | null {
             ? 3_600_000
             : 86_400_000;
   return Math.floor(n * factor);
+}
+
+/**
+ * `--catch-up latest|skip` and `--max-late <duration>`. Returns undefined when
+ * neither flag was given, so the job keeps the default policy.
+ */
+export function parseCatchUpOptions(opts: Record<string, unknown>): CronCatchUp | undefined {
+  const modeRaw = typeof opts.catchUp === "string" ? opts.catchUp.trim().toLowerCase() : "";
+  const maxLateRaw = typeof opts.maxLate === "string" ? opts.maxLate.trim() : "";
+  if (!modeRaw && !maxLateRaw) {
+    return undefined;
+  }
+  const mode = modeRaw || "latest";
+  if (mode === "skip") {
+    if (maxLateRaw) {
+      throw new Error("--max-late only applies to --catch-up latest");
+    }
+    return { mode: "skip" };
+  }
+  if (mode !== "latest") {
+    throw new Error("--catch-up must be latest or skip");
+  }
+  if (!maxLateRaw) {
+    return { mode: "latest" };
+  }
+  const maxLateMs = parseDurationMs(maxLateRaw);
+  if (!maxLateMs) {
+    throw new Error("Invalid --max-late; use e.g. 30m, 3h");
+  }
+  return { mode: "latest", maxLateMs };
+}
+
+/** `--max-tokens <n>` and `--budget-window <duration>`. */
+export function parseBudgetOptions(opts: Record<string, unknown>): CronBudget | undefined {
+  const maxTokensRaw = typeof opts.maxTokens === "string" ? opts.maxTokens.trim() : "";
+  const windowRaw = typeof opts.budgetWindow === "string" ? opts.budgetWindow.trim() : "";
+  if (!maxTokensRaw) {
+    if (windowRaw) {
+      throw new Error("--budget-window requires --max-tokens");
+    }
+    return undefined;
+  }
+  if (!/^\d+$/.test(maxTokensRaw) || Number(maxTokensRaw) <= 0) {
+    throw new Error("--max-tokens must be a positive integer");
+  }
+  const maxTokens = Number(maxTokensRaw);
+  if (!windowRaw) {
+    return { maxTokens };
+  }
+  const windowMs = parseDurationMs(windowRaw);
+  if (!windowMs) {
+    throw new Error("Invalid --budget-window; use e.g. 24h, 7d");
+  }
+  return { maxTokens, windowMs };
 }
 
 export function parseCronStaggerMs(params: {

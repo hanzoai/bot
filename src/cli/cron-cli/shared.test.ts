@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CronJob } from "../../cron/types.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { printCronList } from "./shared.js";
+import { parseBudgetOptions, parseCatchUpOptions, printCronList } from "./shared.js";
 
 function createRuntimeLogCapture(): { logs: string[]; runtime: RuntimeEnv } {
   const logs: string[] = [];
@@ -165,5 +165,44 @@ describe("printCronList", () => {
 
     printCronList([job], runtime);
     expect(logs.some((line) => line.includes("(exact)"))).toBe(true);
+  });
+});
+
+describe("parseCatchUpOptions", () => {
+  it("returns undefined when no flag is given, keeping the default policy", () => {
+    expect(parseCatchUpOptions({})).toBeUndefined();
+  });
+
+  it("parses latest with and without --max-late, and skip", () => {
+    expect(parseCatchUpOptions({ catchUp: "latest" })).toEqual({ mode: "latest" });
+    expect(parseCatchUpOptions({ maxLate: "3h" })).toEqual({
+      mode: "latest",
+      maxLateMs: 10_800_000,
+    });
+    expect(parseCatchUpOptions({ catchUp: "SKIP" })).toEqual({ mode: "skip" });
+  });
+
+  it("rejects unknown modes, bad durations and --max-late with skip", () => {
+    expect(() => parseCatchUpOptions({ catchUp: "all" })).toThrow(/latest or skip/);
+    expect(() => parseCatchUpOptions({ maxLate: "soon" })).toThrow(/Invalid --max-late/);
+    expect(() => parseCatchUpOptions({ catchUp: "skip", maxLate: "1h" })).toThrow(
+      /only applies to --catch-up latest/,
+    );
+  });
+});
+
+describe("parseBudgetOptions", () => {
+  it("parses a cap with an optional window", () => {
+    expect(parseBudgetOptions({})).toBeUndefined();
+    expect(parseBudgetOptions({ maxTokens: "5000" })).toEqual({ maxTokens: 5000 });
+    expect(parseBudgetOptions({ maxTokens: "5000", budgetWindow: "7d" })).toEqual({
+      maxTokens: 5000,
+      windowMs: 604_800_000,
+    });
+  });
+
+  it("rejects a window without a cap and a non-integer cap", () => {
+    expect(() => parseBudgetOptions({ budgetWindow: "1d" })).toThrow(/requires --max-tokens/);
+    expect(() => parseBudgetOptions({ maxTokens: "1e3" })).toThrow(/positive integer/);
   });
 });

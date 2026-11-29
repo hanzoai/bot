@@ -1,17 +1,7 @@
 import crypto from "node:crypto";
-import type {
-  CronDelivery,
-  CronDeliveryPatch,
-  CronFailureAlert,
-  CronJob,
-  CronJobCreate,
-  CronJobPatch,
-  CronPayload,
-  CronPayloadPatch,
-} from "../types.js";
-import type { CronServiceState } from "./state.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { assertBudgetSupported, parseCronBudget, parseCronCatchUp } from "../run-policy.js";
 import {
   coerceFiniteScheduleNumber,
   computeNextRunAtMs,
@@ -22,6 +12,16 @@ import {
   resolveCronStaggerMs,
   resolveDefaultCronStaggerMs,
 } from "../stagger.js";
+import type {
+  CronDelivery,
+  CronDeliveryPatch,
+  CronFailureAlert,
+  CronJob,
+  CronJobCreate,
+  CronJobPatch,
+  CronPayload,
+  CronPayloadPatch,
+} from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
   normalizeOptionalAgentId,
@@ -30,6 +30,7 @@ import {
   normalizePayloadToSystemText,
   normalizeRequiredName,
 } from "./normalize.js";
+import type { CronServiceState } from "./state.js";
 
 const STUCK_RUN_MS = 2 * 60 * 60 * 1000;
 const STAGGER_OFFSET_CACHE_MAX = 4096;
@@ -546,11 +547,14 @@ export function createJob(state: CronServiceState, input: CronJobCreate): CronJo
     payload: input.payload,
     delivery: input.delivery,
     failureAlert: input.failureAlert,
+    ...(input.catchUp !== undefined ? { catchUp: parseCronCatchUp(input.catchUp) } : {}),
+    ...(input.budget !== undefined ? { budget: parseCronBudget(input.budget) } : {}),
     state: {
       ...input.state,
     },
   };
   assertSupportedJobSpec(job);
+  assertBudgetSupported(job);
   assertMainSessionAgentId(job, state.deps.defaultAgentId);
   assertDeliverySupport(job);
   assertFailureDestinationSupport(job);
@@ -619,6 +623,22 @@ export function applyJobPatch(
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
   }
+  if ("catchUp" in patch) {
+    if (patch.catchUp === null || patch.catchUp === undefined) {
+      delete job.catchUp;
+    } else {
+      job.catchUp = parseCronCatchUp(patch.catchUp);
+    }
+  }
+  if ("budget" in patch) {
+    if (patch.budget === null || patch.budget === undefined) {
+      delete job.budget;
+      job.state.budgetWindowStartMs = undefined;
+      job.state.budgetTokensUsed = undefined;
+    } else {
+      job.budget = parseCronBudget(patch.budget);
+    }
+  }
   if (
     job.sessionTarget === "main" &&
     job.delivery?.mode !== "webhook" &&
@@ -641,6 +661,7 @@ export function applyJobPatch(
     job.sessionKey = normalizeOptionalSessionKey((patch as { sessionKey?: unknown }).sessionKey);
   }
   assertSupportedJobSpec(job);
+  assertBudgetSupported(job);
   assertMainSessionAgentId(job, opts?.defaultAgentId);
   assertDeliverySupport(job);
   assertFailureDestinationSupport(job);

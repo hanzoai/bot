@@ -7,6 +7,7 @@ import type {
   CronJobPatch,
   CronMessageChannel,
   CronRunOutcome,
+  CronRunSource,
   CronRunStatus,
   CronRunTelemetry,
   CronStoreFile,
@@ -26,6 +27,7 @@ export type CronEvent = {
   sessionId?: string;
   sessionKey?: string;
   nextRunAtMs?: number;
+  sources?: CronRunSource[];
 } & CronRunTelemetry;
 
 export type Logger = {

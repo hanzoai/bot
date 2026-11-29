@@ -138,6 +138,34 @@ export const CronPayloadPatchSchema = Type.Union([
   cronAgentTurnPayloadSchema({ message: Type.Optional(NonEmptyString) }),
 ]);
 
+// Bounds mirror src/cron/run-policy.ts (CRON_MIN_MAX_LATE_MS, CRON_MIN_BUDGET_WINDOW_MS).
+export const CronCatchUpSchema = Type.Union([
+  Type.Object(
+    {
+      mode: Type.Literal("latest"),
+      maxLateMs: Type.Optional(Type.Integer({ minimum: 120_000 })),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object({ mode: Type.Literal("skip") }, { additionalProperties: false }),
+]);
+
+export const CronBudgetSchema = Type.Object(
+  {
+    maxTokens: Type.Integer({ minimum: 1 }),
+    windowMs: Type.Optional(Type.Integer({ minimum: 3_600_000 })),
+  },
+  { additionalProperties: false },
+);
+
+export const CronRunSourceSchema = Type.Object(
+  {
+    tool: NonEmptyString,
+    detail: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+
 export const CronFailureAlertSchema = Type.Object(
   {
     after: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -225,6 +253,10 @@ export const CronJobStateSchema = Type.Object(
     lastDeliveryStatus: Type.Optional(CronDeliveryStatusSchema),
     lastDeliveryError: Type.Optional(Type.String()),
     lastFailureAlertAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    lastSlotAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    resumedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    budgetWindowStartMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    budgetTokensUsed: Type.Optional(Type.Integer({ minimum: 0 })),
   },
   { additionalProperties: false },
 );
@@ -246,6 +278,8 @@ export const CronJobSchema = Type.Object(
     payload: CronPayloadSchema,
     delivery: Type.Optional(CronDeliverySchema),
     failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
+    catchUp: Type.Optional(CronCatchUpSchema),
+    budget: Type.Optional(CronBudgetSchema),
     state: CronJobStateSchema,
   },
   { additionalProperties: false },
@@ -276,6 +310,8 @@ export const CronAddParamsSchema = Type.Object(
     payload: CronPayloadSchema,
     delivery: Type.Optional(CronDeliverySchema),
     failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
+    catchUp: Type.Optional(CronCatchUpSchema),
+    budget: Type.Optional(CronBudgetSchema),
   },
   { additionalProperties: false },
 );
@@ -290,6 +326,8 @@ export const CronJobPatchSchema = Type.Object(
     payload: Type.Optional(CronPayloadPatchSchema),
     delivery: Type.Optional(CronDeliveryPatchSchema),
     failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
+    catchUp: Type.Optional(Type.Union([CronCatchUpSchema, Type.Null()])),
+    budget: Type.Optional(Type.Union([CronBudgetSchema, Type.Null()])),
     state: Type.Optional(Type.Partial(CronJobStateSchema)),
   },
   { additionalProperties: false },
@@ -340,6 +378,7 @@ export const CronRunLogEntrySchema = Type.Object(
     runAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
     nextRunAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    sources: Type.Optional(Type.Array(CronRunSourceSchema)),
     model: Type.Optional(Type.String()),
     provider: Type.Optional(Type.String()),
     usage: Type.Optional(

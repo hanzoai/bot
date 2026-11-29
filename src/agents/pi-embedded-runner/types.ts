@@ -74,6 +74,10 @@ export type EmbeddedPiRunResult = {
   messagingToolSentTargets?: MessagingToolSend[];
   // Count of successful cron.add tool calls in this run.
   successfulCronAdds?: number;
+  // Tool calls made by the attempt that produced this result, in order: the
+  // tool name and the runtime's one-line description of its arguments. Cron
+  // records these as a run's sources.
+  toolMetas?: Array<{ toolName: string; meta?: string }>;
   // True if the run was blocked by the bot wallet balance check.
   walletGated?: boolean;
   // User-facing wallet error message.

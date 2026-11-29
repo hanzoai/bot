@@ -64,6 +64,8 @@ export type CronRunOutcome = {
   summary?: string;
   sessionId?: string;
   sessionKey?: string;
+  /** Tool calls the run made, in order; see {@link CronRunSource}. */
+  sources?: CronRunSource[];
 };
 
 export type CronFailureAlert = {
@@ -75,6 +77,54 @@ export type CronFailureAlert = {
   mode?: "announce" | "webhook";
   /** Account ID for multi-account channel configurations. */
   accountId?: string;
+};
+
+/**
+ * What a job does about a slot it missed because the device was asleep, the
+ * gateway was stopped, or the scheduler was busy.
+ *
+ * - `latest` (the default): run once for the most recent missed slot, however
+ *   many slots were missed. With `maxLateMs`, a slot older than that is
+ *   recorded as skipped instead of run.
+ * - `skip`: run only on time. A slot more than {@link CRON_ON_TIME_GRACE_MS}
+ *   late is recorded as skipped.
+ *
+ * Every skipped slot is still written to the run log with its reason, so a
+ * missed briefing is visible rather than silently absent.
+ */
+export type CronCatchUp = { mode: "latest"; maxLateMs?: number } | { mode: "skip" };
+
+/**
+ * How late a slot may start and still count as on time. The scheduler wakes
+ * at least once a minute, so a slot can start up to a minute late with nothing
+ * wrong; two minutes keeps `skip` from dropping those.
+ */
+export const CRON_ON_TIME_GRACE_MS = 2 * 60_000;
+
+/**
+ * A token cap per rolling window. Before a run starts, the tokens the job's
+ * runs reported inside the current window are compared with `maxTokens`; at
+ * or over the cap the run is skipped and the reason logged. The cap gates the
+ * START of a run: the run that crosses the cap finishes. Only isolated
+ * agent-turn runs report usage, so a budget is only accepted on those.
+ */
+export type CronBudget = {
+  maxTokens: number;
+  /** Window length; defaults to {@link CRON_BUDGET_DEFAULT_WINDOW_MS}. */
+  windowMs?: number;
+};
+
+export const CRON_BUDGET_DEFAULT_WINDOW_MS = 24 * 60 * 60_000;
+
+/**
+ * One tool call the run made, as the agent runtime recorded it: the tool name
+ * and the runtime's own one-line description of its arguments (a file path, a
+ * URL, a query). It is measured from the tool calls, not taken from what the
+ * model wrote, so it says what a result was built from.
+ */
+export type CronRunSource = {
+  tool: string;
+  detail?: string;
 };
 
 export type CronPayload = { kind: "systemEvent"; text: string } | CronAgentTurnPayload;
@@ -128,6 +178,21 @@ export type CronJobState = {
   lastDeliveryError?: string;
   /** Whether the last run's output was delivered to the target channel. */
   lastDelivered?: boolean;
+  /**
+   * The scheduled slot the last scheduled run (or skip) answered. A slot at or
+   * before this is never run again, which is what keeps a clock that steps
+   * backwards (NTP correcting a laptop's clock on wake) from firing it twice.
+   */
+  lastSlotAtMs?: number;
+  /**
+   * When the job was last re-enabled. Slots that fell while it was paused are
+   * not missed runs, so restart catch-up never replays one older than this.
+   */
+  resumedAtMs?: number;
+  /** Start of the current budget window (see {@link CronBudget}). */
+  budgetWindowStartMs?: number;
+  /** Tokens the job's runs reported inside the current budget window. */
+  budgetTokensUsed?: number;
 };
 
 export type CronJob = CronJobBase<
@@ -138,6 +203,8 @@ export type CronJob = CronJobBase<
   CronDelivery,
   CronFailureAlert | false
 > & {
+  catchUp?: CronCatchUp;
+  budget?: CronBudget;
   state: CronJobState;
 };
 
@@ -150,7 +217,13 @@ export type CronJobCreate = Omit<CronJob, "id" | "createdAtMs" | "updatedAtMs" |
   state?: Partial<CronJobState>;
 };
 
-export type CronJobPatch = Partial<Omit<CronJob, "id" | "createdAtMs" | "state" | "payload">> & {
+export type CronJobPatch = Partial<
+  Omit<CronJob, "id" | "createdAtMs" | "state" | "payload" | "catchUp" | "budget">
+> & {
+  /** `null` removes the policy (back to the default, `latest`). */
+  catchUp?: CronCatchUp | null;
+  /** `null` removes the cap. */
+  budget?: CronBudget | null;
   payload?: CronPayloadPatch;
   delivery?: CronDeliveryPatch;
   state?: Partial<CronJobState>;

@@ -489,6 +489,7 @@ export function buildGatewayCronService(params: {
             runAtMs: evt.runAtMs,
             durationMs: evt.durationMs,
             nextRunAtMs: evt.nextRunAtMs,
+            sources: evt.sources,
             model: evt.model,
             provider: evt.provider,
             usage: evt.usage,
