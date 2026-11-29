@@ -150,6 +150,30 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
   // would have fired before `nowMs` also means the two can never disagree
   // about which wall-clock times exist (a repeated fall-back hour fires once).
   const normalized: CronSchedule = { ...schedule, expr };
+
+  // Fast path: croner's answer is right away from DST days, so use it as a
+  // hint and accept it only when forward scheduling confirms it. A slot the
+  // forward schedule fires, whose own next slot is at or after `nowMs`, is by
+  // construction the latest slot before `nowMs`. Two forward lookups instead
+  // of a search; anything that fails the check falls through to the search.
+  let hint: number | undefined;
+  try {
+    hint = resolveCachedCron(expr, resolveCronTimezone(schedule.tz))
+      .previousRuns(1, new Date(nowMs))
+      ?.at(0)
+      ?.getTime();
+  } catch {
+    // Only a hint; the search below does not need it.
+    hint = undefined;
+  }
+  if (typeof hint === "number" && Number.isFinite(hint) && hint < nowMs) {
+    const isForwardSlot = computeNextRunAtMs(normalized, hint - 1) === hint;
+    const after = computeNextRunAtMs(normalized, hint);
+    if (isForwardSlot && (after === undefined || after >= nowMs)) {
+      return hint;
+    }
+  }
+
   for (
     let lookbackMs = PREVIOUS_RUN_LOOKBACK_START_MS;
     lookbackMs <= PREVIOUS_RUN_LOOKBACK_MAX_MS;

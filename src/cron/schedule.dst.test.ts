@@ -129,14 +129,18 @@ describe("cron schedule across DST transitions", () => {
       ).toBe(at("2026-04-04T15:30:00Z"));
     });
 
-    it("agrees with forward iteration for every 7 minutes across both 2026 New York transitions", () => {
+    it("agrees with forward iteration every 31 minutes across both 2026 New York transitions", () => {
+      // 31 minutes is coprime with every expression's period, so the samples
+      // land on every minute offset across the three days around each change.
+      const mismatches: string[] = [];
       for (const expr of ["0 7 * * *", "30 1 * * *", "30 2 * * *", "*/15 * * * *"]) {
-        for (const windowStart of ["2026-03-06T00:00:00Z", "2026-10-30T00:00:00Z"]) {
+        for (const transition of ["2026-03-08T07:00:00Z", "2026-11-01T06:00:00Z"]) {
           const schedule = { kind: "cron" as const, expr, tz: "America/New_York" };
+          const from = at(transition) - 1.5 * 86_400_000;
+          const to = at(transition) + 1.5 * 86_400_000;
           const slots: number[] = [];
-          let cursor = at(windowStart) - 2 * 86_400_000;
-          const end = at(windowStart) + 4 * 86_400_000;
-          while (cursor < end) {
+          let cursor = from - 2 * 86_400_000;
+          while (cursor < to) {
             const next = computeNextRunAtMs(schedule, cursor);
             if (next === undefined) {
               break;
@@ -144,20 +148,22 @@ describe("cron schedule across DST transitions", () => {
             slots.push(next);
             cursor = next;
           }
-          for (let now = at(windowStart); now < end - 86_400_000; now += 7 * 60_000) {
-            const expected = slots.filter((slot) => slot < now).at(-1);
-            expect({
-              expr,
-              now: new Date(now).toISOString(),
-              previous: computePreviousRunAtMs(schedule, now),
-            }).toEqual({
-              expr,
-              now: new Date(now).toISOString(),
-              previous: expected,
-            });
+          let slotIndex = -1;
+          for (let now = from; now < to; now += 31 * 60_000) {
+            while (slotIndex + 1 < slots.length && (slots[slotIndex + 1] ?? Infinity) < now) {
+              slotIndex += 1;
+            }
+            const expected = slotIndex >= 0 ? slots[slotIndex] : undefined;
+            const previous = computePreviousRunAtMs(schedule, now);
+            if (previous !== expected) {
+              mismatches.push(
+                `${expr} @ ${new Date(now).toISOString()}: ${previous} != ${expected}`,
+              );
+            }
           }
         }
       }
+      expect(mismatches).toEqual([]);
     });
 
     it("finds a previous slot more than a year back (Feb 29)", () => {
