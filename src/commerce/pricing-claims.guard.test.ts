@@ -271,7 +271,7 @@ function normalize(line: string): string {
 }
 
 const AMOUNT =
-  /(?<![\w\\$])[$€£]\s?\d[\d,]*(?:\.\d+)?k?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|dollars?|euros?)\b|\b(?:USD|EUR|GBP)\s?\d[\d,]*(?:\.\d+)?/gi;
+  /(?:\b(?:US|USD|C|CA|A|AU|NZ|HK|S)\$|(?<![\w\\$])[$€£])\s?\d[\d,]*(?:\.\d+)?k?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|dollars?|euros?)\b|\b(?:USD|EUR|GBP)\s?\d[\d,]*(?:\.\d+)?/gi;
 // What makes an amount a price: a unit within a few words after it...
 const UNIT_AFTER =
   /^[^.;\n]{0,30}?(?:(?:\/\s?|\b(?:per|a|an|every|each)\s+)(?:mo|mth|month|yr|year|annum|user|seat|bot|query|page|request|call|token|m?tok|m\b|hour|hr|day|week|credit|mes|mês|月|年)|\b(?:monthly|annual(?:ly)?|yearly|weekly|daily|hourly)\b)/i;
@@ -286,10 +286,12 @@ const METERING_CLAIM =
   /\b(?:billed|metered|charged)\s+(?:per|at|by)\b|\busage\s+is\s+(?:tracked|metered|recorded|billed)\b/i;
 // A paused sandbox meters nothing, and a line that says "paused" beside
 // metering words has to say exactly that.
-const PAUSED = /\bpaused\b/i;
+const PAUSED = /\b(?:paused|pausing|suspended)\b/i;
 const METER_WORD = /\b(?:meter(?:s|ed|ing)?|bill(?:s|ed|ing)?|charg(?:e|es|ed|ing)|costs?)\b/i;
 const METERS_NOTHING =
-  /\b(?:meters?|bills?|charges?|costs?)\s+nothing\b|\b(?:is|are)\s+(?:not|never)\s+(?:metered|billed|charged)\b/i;
+  /\b(?:meters?|bills?|charges?|costs?)\s+nothing\b|\b(?:is|are)\s+(?:not|never)\s+(?:metered|billed|charged)\b(?!\s+for\b)/i;
+// "not billed for compute, only for disk" is billing with a qualifier.
+const QUALIFIED = /\b(?:only|but|except|still|however)\b/i;
 
 /** Why one line states a price, metering amount or metering claim; null when it states none. */
 function claim(raw: string, shell: boolean): string | null {
@@ -298,6 +300,10 @@ function claim(raw: string, shell: boolean): string | null {
     const amount = m[0];
     const before = line.slice(0, m.index);
     const after = line.slice(m.index + amount.length);
+    // A currency prefix (`US$`, `C$`) is written in capitals; `s$4` is a JS identifier.
+    if (/^[A-Za-z]+\$/.test(amount) && !/^[A-Z]+\$/.test(amount)) {
+      continue;
+    }
     // `$0`..`$9` are positional parameters in a shell and awk, and closure
     // arguments in Swift (`\($0)`, `{ $0.x }`); they are not money.
     if (
@@ -316,7 +322,11 @@ function claim(raw: string, shell: boolean): string | null {
   if (METERING_CLAIM.test(line)) {
     return "states how usage is metered";
   }
-  if (PAUSED.test(line) && METER_WORD.test(line) && !METERS_NOTHING.test(line)) {
+  if (
+    PAUSED.test(line) &&
+    METER_WORD.test(line) &&
+    (!METERS_NOTHING.test(line) || QUALIFIED.test(line))
+  ) {
     return "a paused sandbox meters nothing";
   }
   return null;
@@ -376,6 +386,8 @@ describe("hanzo.bot pricing claims", () => {
       "Pro is <b>$12</b>/mo",
       "Pro is $12&nbsp;/mo",
       "Pro is &#36;12/mo",
+      "Pro is US$12/mo",
+      "Pro is C$12/mo",
       "| Pro | $12 | per month |",
       "Go — $8, one resident bot on the Go plan",
       "PRO_CENTS = 1200",
@@ -398,6 +410,13 @@ describe("hanzo.bot pricing claims", () => {
     );
     expect(claim("A paused sandbox meters nothing.", false)).toBeNull();
     expect(claim("Paused sandboxes are not billed.", false)).toBeNull();
+    for (const line of [
+      "A paused sandbox is not billed for compute, only for disk.",
+      "A suspended sandbox is still billed for storage.",
+      "While pausing, the sandbox still costs money.",
+    ]) {
+      expect(claim(line, false), line).toBe("a paused sandbox meters nothing");
+    }
   });
 
   it("reads shell and Swift positional `$N` as code, not money", () => {
