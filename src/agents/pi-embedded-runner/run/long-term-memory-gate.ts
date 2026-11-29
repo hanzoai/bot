@@ -9,8 +9,10 @@ import { DEFAULT_MEMORY_ALT_FILENAME, DEFAULT_MEMORY_FILENAME } from "../../work
  * the memory tools, whose index includes it).
  *
  * - `full`: no restriction (the default for every run that does not ask).
- * - `local-model-only`: allowed only when the configured base URL of the
- *   endpoint this attempt calls is a loopback address. That is a check on the
+ * - `local-model-only`: allowed only when the endpoint this attempt's
+ *   transport will connect to is a loopback address. The attempt passes that
+ *   destination from resolveAttemptModelTransport (model-transport.ts), not
+ *   `model.baseUrl`, which some transports ignore. It is a check on the
  *   endpoint, not on where the model is hosted: a local proxy to a hosted
  *   model passes it.
  * - `local-model-required`: for a later model in a run whose earlier model

@@ -738,6 +738,28 @@ describe("durable briefing schedule", () => {
       h.cron.stop();
     });
 
+    it("leaves the job untouched when the next run cannot be computed (bad cron expression or timezone)", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob());
+      for (const schedule of [
+        { kind: "cron" as const, expr: "not a cron", tz: TZ },
+        { kind: "cron" as const, expr: "0 7 * * *", tz: "Not/AZone" },
+      ]) {
+        await expect(h.cron.update(job.id, { name: "renamed", schedule })).rejects.toThrow();
+        const after = await getJob(h.cron, job.id);
+        expect(after.name).toBe("Morning briefing");
+        expect(after.schedule).toEqual(job.schedule);
+      }
+      // And the next write does not carry a half-applied patch to disk.
+      await h.cron.update(job.id, { description: "x" });
+      const persisted = await getJob(h.cron, job.id);
+      expect(persisted.name).toBe("Morning briefing");
+      expect(persisted.schedule).toEqual(job.schedule);
+      h.cron.stop();
+    });
+
     it("carries a scope given with a kind change to agentTurn", async () => {
       const store = await makeStorePath();
       const h = createHarness({ storePath: store.storePath });

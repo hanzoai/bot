@@ -490,9 +490,17 @@ and `memory_search` / `memory_get`, whose index includes it) only when **both**
 hold:
 
 - the result is not delivered anywhere (`delivery.mode: "none"`), and
-- the configured base URL of the model endpoint the run calls is a loopback
+- the endpoint the run's transport will actually connect to is a loopback
   address (such as Ollama on `127.0.0.1:11434`). This checks the endpoint, not
   where the model is hosted: a local proxy to a hosted model passes it.
+
+  The endpoint is the transport's, not `model.baseUrl`:
+  - OpenAI Responses with a stored OpenAI key uses the Responses WebSocket, which
+    connects to `wss://api.openai.com`, so it counts as remote even when
+    `baseUrl` is a local proxy (that is the existing transport choice, unchanged).
+  - Native Ollama connects to the provider's configured `baseUrl` when there is one.
+  - Azure OpenAI and Bedrock may connect somewhere other than `baseUrl`
+    (environment settings, regional endpoints), so they count as remote.
 
 **Fallback models.** Every model a run falls back to continues the same
 transcript. Once a model in the run has had long-term memory, a fallback whose
@@ -504,7 +512,11 @@ before any model had memory is gated like the first one.
 
 **What it does not cover.** A run that is granted long-term memory keeps all its
 other tools: `web_fetch`, `exec`, the browser and so on. The scope limits what
-reaches the model endpoint; it does not stop the run sending data elsewhere.
+reaches the run's own model endpoint; it does not stop the run sending data
+elsewhere. In particular, `MEMORY.md` content can still reach other model
+endpoints: the `image` tool's image model, a sub-agent's model (`sessions_spawn`),
+a search provider behind `web_search` (for example Perplexity), and the embedding
+provider that indexes memory for `memory_search`.
 
 Otherwise the agent runtime gives the run exactly one tool: `read`, confined to the
 workspace and refusing `MEMORY.md` / `memory.md` by file identity (a symlink or

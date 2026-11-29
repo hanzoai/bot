@@ -145,7 +145,8 @@ export type CronRunSource = {
 
 /**
  * Agent-turn payload field: long-term memory only while the result is not
- * delivered and the model endpoint's base URL is loopback. It limits what
+ * delivered and the endpoint the model transport connects to is loopback
+ * (not always `model.baseUrl`; see model-transport.ts). It limits what
  * reaches the model endpoint; it does not stop egress: a run that is granted
  * memory keeps web_fetch, exec and its other tools. Loopback is a check on the
  * endpoint, not on where the model is hosted (a local proxy to a hosted model
@@ -170,8 +171,8 @@ type CronAgentTurnPayloadFields = {
   lightContext?: boolean;
   /**
    * `local-only`: the run may reach long-term memory (MEMORY.md, memory
-   * search) only when its result is not delivered anywhere AND the configured
-   * base URL of the model endpoint it calls is loopback. Otherwise it gets one
+   * search) only when its result is not delivered anywhere AND the endpoint
+   * its model transport connects to is loopback. Otherwise it gets one
    * tool, a workspace-only `read` that refuses MEMORY.md. Once one model in
    * the run had memory, a fallback model whose endpoint is not loopback is
    * refused (they share a transcript). Enforced in the agent runtime, not by

@@ -49,7 +49,7 @@ import { isTimeoutError } from "../../failover-error.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveModelAuthMode } from "../../model-auth.js";
 import { normalizeProviderId, resolveDefaultModelForAgent } from "../../model-selection.js";
-import { createOllamaStreamFn, OLLAMA_NATIVE_BASE_URL } from "../../ollama-stream.js";
+import { createOllamaStreamFn } from "../../ollama-stream.js";
 import { createOpenAIWebSocketStreamFn, releaseWsSession } from "../../openai-ws-stream.js";
 import { resolveOwnerDisplaySetting } from "../../owner-display.js";
 import {
@@ -130,6 +130,7 @@ import {
 import { pruneProcessedHistoryImages } from "./history-image-prune.js";
 import { detectAndLoadPromptImages } from "./images.js";
 import { applyLongTermMemoryGate } from "./long-term-memory-gate.js";
+import { resolveAttemptModelTransport } from "./model-transport.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
 type PromptBuildHookRunner = {
@@ -331,20 +332,7 @@ function normalizeToolCallIdsInMessage(message: unknown): void {
   }
 }
 
-export function resolveOllamaBaseUrlForRun(params: {
-  modelBaseUrl?: string;
-  providerBaseUrl?: string;
-}): string {
-  const providerBaseUrl = params.providerBaseUrl?.trim() ?? "";
-  if (providerBaseUrl) {
-    return providerBaseUrl;
-  }
-  const modelBaseUrl = params.modelBaseUrl?.trim() ?? "";
-  if (modelBaseUrl) {
-    return modelBaseUrl;
-  }
-  return OLLAMA_NATIVE_BASE_URL;
-}
+export { resolveOllamaBaseUrlForRun } from "./model-transport.js";
 
 function trimWhitespaceFromToolCallNamesInMessage(
   message: unknown,
@@ -880,10 +868,28 @@ export async function runEmbeddedAttempt(
             params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
           disableMessageTool: params.disableMessageTool,
         });
+    // Decide the transport now, before tools are gated: the gate must check the
+    // endpoint the chosen stream function will connect to, which is not always
+    // model.baseUrl (see model-transport.ts). The stream function is picked
+    // from this same value further down.
+    const transportProviderConfig = params.config?.models?.providers?.[params.model.provider];
+    const providerApiKey =
+      params.model.api === "ollama"
+        ? undefined
+        : await params.authStorage?.getApiKey?.(params.provider);
+    const modelTransport = resolveAttemptModelTransport({
+      model: params.model,
+      provider: params.provider,
+      providerBaseUrl:
+        typeof transportProviderConfig?.baseUrl === "string"
+          ? transportProviderConfig.baseUrl
+          : undefined,
+      hasProviderApiKey: Boolean(providerApiKey),
+    });
     const memoryGate = applyLongTermMemoryGate({
       tools: toolsRaw,
       access: params.longTermMemoryAccess,
-      model: params.model,
+      model: { baseUrl: modelTransport.destination },
       workspaceDir: effectiveWorkspace,
     });
     if (params.longTermMemoryAccess !== undefined) {
@@ -891,7 +897,7 @@ export async function runEmbeddedAttempt(
     }
     if (memoryGate.withheld) {
       log.info(
-        `embedded run: long-term memory withheld (access=${params.longTermMemoryAccess} endpoint=${params.model.baseUrl ?? "none"}); tools limited to ${memoryGate.tools.map((tool) => tool.name).join(",") || "none"}`,
+        `embedded run: long-term memory withheld (access=${params.longTermMemoryAccess} transport=${modelTransport.kind} endpoint=${modelTransport.destination ?? "unknown"}); tools limited to ${memoryGate.tools.map((tool) => tool.name).join(",") || "none"}`,
       );
     }
     const tools = sanitizeToolsForGoogle({ tools: memoryGate.tools, provider: params.provider });
@@ -1229,32 +1235,30 @@ export async function runEmbeddedAttempt(
 
       // Ollama native API: bypass SDK's streamSimple and use direct /api/chat calls
       // for reliable streaming + tool calling support (#11828).
-      if (params.model.api === "ollama") {
-        // Prioritize configured provider baseUrl so Docker/remote Ollama hosts work reliably.
-        const providerConfig = params.config?.models?.providers?.[params.model.provider];
-        const modelBaseUrl =
-          typeof params.model.baseUrl === "string" ? params.model.baseUrl : undefined;
-        const providerBaseUrl =
-          typeof providerConfig?.baseUrl === "string" ? providerConfig.baseUrl : undefined;
-        const ollamaBaseUrl = resolveOllamaBaseUrlForRun({
-          modelBaseUrl,
-          providerBaseUrl,
-        });
-        activeSession.agent.streamFn = createOllamaStreamFn(ollamaBaseUrl, params.model.headers);
-      } else if (params.model.api === "openai-responses" && params.provider === "openai") {
-        const wsApiKey = await params.authStorage.getApiKey(params.provider);
-        if (wsApiKey) {
-          activeSession.agent.streamFn = createOpenAIWebSocketStreamFn(wsApiKey, params.sessionId, {
+      // The stream function comes from modelTransport, the same value the
+      // long-term memory gate checked.
+      if (modelTransport.kind === "ollama-native") {
+        // The configured provider baseUrl wins so Docker/remote Ollama hosts work reliably.
+        activeSession.agent.streamFn = createOllamaStreamFn(
+          modelTransport.destination,
+          params.model.headers,
+        );
+      } else if (modelTransport.kind === "openai-websocket" && providerApiKey) {
+        activeSession.agent.streamFn = createOpenAIWebSocketStreamFn(
+          providerApiKey,
+          params.sessionId,
+          {
             signal: runAbortController.signal,
-          });
-        } else {
-          log.warn(`[ws-stream] no API key for provider=${params.provider}; using HTTP transport`);
-          activeSession.agent.streamFn = streamSimple;
-        }
+            managerOptions: { url: modelTransport.destination },
+          },
+        );
+      } else if (params.model.api === "openai-responses" && params.provider === "openai") {
+        log.warn(`[ws-stream] no API key for provider=${params.provider}; using HTTP transport`);
+        activeSession.agent.streamFn = streamSimple;
       } else {
         // Force a stable streamSimple call path so vitest can reliably mock @mariozechner/pi-ai,
         // while forwarding runtime/configured provider API keys into pi-ai >= 0.73.
-        const resolvedApiKey = await params.authStorage?.getApiKey?.(params.provider);
+        const resolvedApiKey = providerApiKey;
         activeSession.agent.streamFn = resolvedApiKey
           ? (model, context, options) =>
               streamSimple(model, context, {

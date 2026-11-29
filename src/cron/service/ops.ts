@@ -275,14 +275,10 @@ export async function update(state: CronServiceState, id: string, patch: CronJob
     // refused patch would otherwise leave the stored job half-changed in
     // memory, to be written by the next persist. Patch a copy; swap it in
     // only once every check has passed.
+    // That includes computing the next run, which throws on an invalid cron
+    // expression or timezone.
     const job = structuredClone(current);
     applyJobPatch(job, patch, { defaultAgentId: state.deps.defaultAgentId });
-    if (state.store) {
-      const index = state.store.jobs.indexOf(current);
-      if (index >= 0) {
-        state.store.jobs[index] = job;
-      }
-    }
     if (!wasEnabled && job.enabled) {
       // Slots that fell while the job was paused were not missed; they were
       // declined. Restart catch-up reads this to leave them alone.
@@ -324,6 +320,12 @@ export async function update(state: CronServiceState, id: string, patch: CronJob
       }
     }
 
+    if (state.store) {
+      const index = state.store.jobs.indexOf(current);
+      if (index >= 0) {
+        state.store.jobs[index] = job;
+      }
+    }
     await persist(state);
     armTimer(state);
     emit(state, {
