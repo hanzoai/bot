@@ -24,6 +24,12 @@ const AUTH_CHOICE_GROUP_DEFS: {
   choices: AuthChoice[];
 }[] = [
   {
+    value: "hanzo",
+    label: "Hanzo AI",
+    hint: "Local Engine (:1234) + Cloud (:8080) or Cloud API",
+    choices: ["hanzo-local", "hanzo-cloud"],
+  },
+  {
     value: "openai",
     label: "OpenAI",
     hint: "Codex OAuth + API key",
@@ -296,6 +302,16 @@ const BASE_AUTH_CHOICE_OPTIONS: ReadonlyArray<AuthChoiceOption> = [
     value: "minimax-api-lightning",
     label: "MiniMax M2.5 Highspeed",
     hint: "Official fast tier (legacy: Lightning)",
+  },
+  {
+    value: "hanzo-local",
+    label: "Hanzo Local Engine (:1234) + Cloud (:8080)",
+    hint: "Offline-first, zero hosted API key",
+  },
+  {
+    value: "hanzo-cloud",
+    label: "Hanzo Cloud",
+    hint: "api.hanzo.ai OAuth / API key",
   },
   { value: "custom-api-key", label: "Custom Provider" },
 ];

@@ -33,11 +33,16 @@ export class HanzodBotClient {
     token?: string | (() => string | null);
     fetchImpl?: typeof fetch;
   }) {
-    this.localBaseUrl = (opts?.localBaseUrl?.trim() || DEFAULT_HANZOD_ORIGIN).replace(/\/+$/, "");
-    this.cloudBaseUrl = (opts?.cloudBaseUrl?.trim() || DEFAULT_HANZO_CLOUD_ORIGIN).replace(
-      /\/+$/,
-      "",
-    );
+    this.localBaseUrl = (
+      opts?.localBaseUrl?.trim() ||
+      process.env.HANZO_ENGINE_URL?.trim() ||
+      DEFAULT_HANZOD_ORIGIN
+    ).replace(/\/+$/, "");
+    this.cloudBaseUrl = (
+      opts?.cloudBaseUrl?.trim() ||
+      process.env.HANZO_CLOUD_URL?.trim() ||
+      DEFAULT_HANZO_CLOUD_ORIGIN
+    ).replace(/\/+$/, "");
     this.fetchImpl = opts?.fetchImpl ?? fetch;
     this.getToken =
       typeof opts?.token === "function"

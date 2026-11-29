@@ -168,6 +168,19 @@ export async function applyNonInteractiveAuthChoice(params: {
     return null;
   }
 
+  if (authChoice === "hanzo-local") {
+    const { applyAuthChoiceHanzo } = await import("../../auth-choice.apply.hanzo.js");
+    const result = await applyAuthChoiceHanzo({
+      authChoice: "hanzo-local",
+      config: nextConfig,
+      prompter: undefined as any,
+      runtime,
+      setDefaultModel: true,
+      opts,
+    });
+    return result?.config ?? nextConfig;
+  }
+
   if (authChoice === "apiKey") {
     const resolved = await resolveApiKey({
       provider: "anthropic",

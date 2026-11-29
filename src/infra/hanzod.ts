@@ -6,8 +6,15 @@ import path from "node:path";
 /** Unified local `hanzod` daemon origin (superseding legacy `:18789` and `:36900`). */
 export const DEFAULT_HANZOD_ORIGIN = "http://127.0.0.1:3690";
 
-/** Hosted Hanzo Cloud API origin. */
-export const DEFAULT_HANZO_CLOUD_ORIGIN = "https://api.hanzo.ai";
+/** Default local Hanzo Engine origin (:1234). */
+export const DEFAULT_HANZO_ENGINE_ORIGIN =
+  process.env.HANZO_ENGINE_URL?.trim() || "http://127.0.0.1:1234";
+
+/** Hosted Hanzo Cloud API origin (defaults to api.hanzo.ai, overridable via HANZO_CLOUD_URL). */
+export const DEFAULT_HANZO_CLOUD_ORIGIN =
+  process.env.HANZO_CLOUD_URL?.trim() ||
+  process.env.HANZO_API_BASE?.trim() ||
+  "https://api.hanzo.ai";
 
 export interface GatewayStatus {
   connected: boolean;
