@@ -68,6 +68,13 @@ export type RunEmbeddedPiAgentParams = {
    */
   longTermMemoryAccess?: LongTermMemoryAccess;
   /**
+   * Called in each attempt once the long-term memory gate has decided, before
+   * any model call, when `longTermMemoryAccess` is set. A caller that falls
+   * back to another model on the same transcript uses it to know whether that
+   * transcript may now hold long-term memory.
+   */
+  onLongTermMemoryGate?: (decision: { granted: boolean }) => void;
+  /**
    * Called after every attempt with the run's accumulated usage so far: the
    * sum over every model call in every attempt (tool loops, retries,
    * compaction retries). Lets a caller meter a run that later throws or is

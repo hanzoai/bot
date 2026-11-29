@@ -427,7 +427,9 @@ forced manual runs too, because an agent can call `cron.run`.
 
 - A run that was not skipped but reported no usage is charged the whole cap, and
   the next refusal says so (`budget: the run at … reported no usage, so the whole
-cap of … tokens was charged for it`).
+cap of … tokens was charged for it`). This includes a run that fails before any
+  model call (a configuration error): the job is locked out until the window
+  reopens, or until the owner changes the budget.
 - A budgeted run that times out is aborted, and the scheduler waits up to 15 seconds
   for it to stop and report what it spent before recording the timeout.
 - A budgeted job refuses to run on a CLI-backed provider, which reports no usage:
@@ -442,8 +444,9 @@ the scheduler's `lastSlotAtMs` and `resumedAtMs` are server-owned: `cron.update`
 rejects them in `patch.state`, and the service drops them if an in-process caller
 passes them.
 
-The cap is per job. An agent with the `cron` tool can still create new jobs, as it
-always could; creating a job is not limited by another job's budget.
+The cap is per job. An owner-session agent with the `cron` tool can still remove a
+capped job and add an uncapped copy, as it always could create jobs. Isolated cron
+runs cannot reach the tool, so a runaway cron run cannot do this.
 
 `budget` is rejected on main-session jobs, which are not metered. It counts tokens,
 not money; billing for paid models is unchanged and separate.
@@ -487,9 +490,21 @@ and `memory_search` / `memory_get`, whose index includes it) only when **both**
 hold:
 
 - the result is not delivered anywhere (`delivery.mode: "none"`), and
-- the model endpoint the run calls is on this machine (a loopback base URL, such as
-  Ollama on `127.0.0.1:11434`). This is decided per attempt, so a fallback to a
-  remote provider loses access.
+- the configured base URL of the model endpoint the run calls is a loopback
+  address (such as Ollama on `127.0.0.1:11434`). This checks the endpoint, not
+  where the model is hosted: a local proxy to a hosted model passes it.
+
+**Fallback models.** Every model a run falls back to continues the same
+transcript. Once a model in the run has had long-term memory, a fallback whose
+endpoint is not loopback is refused before any model call. The fallback loop moves
+on to the next candidate, and the refusal is recorded in the run log as
+`refusedFallbacks` (`"provider/model: refused: endpoint … is not a loopback
+address, …"`). If no candidate is left, the run errors with that reason. A fallback
+before any model had memory is gated like the first one.
+
+**What it does not cover.** A run that is granted long-term memory keeps all its
+other tools: `web_fetch`, `exec`, the browser and so on. The scope limits what
+reaches the model endpoint; it does not stop the run sending data elsewhere.
 
 Otherwise the agent runtime gives the run exactly one tool: `read`, confined to the
 workspace and refusing `MEMORY.md` / `memory.md` by file identity (a symlink or
@@ -497,6 +512,12 @@ hard link to it is refused too). It is an allowlist, because `exec`, `grep`,
 session history and plugin tools are all other ways to the same bytes. Isolated
 cron sessions already leave `MEMORY.md` out of their bootstrap context. A
 CLI-backed provider runs its own tools, so a `local-only` job refuses it.
+
+**Changing it.** Only the owner, through the `cron.update` RPC:
+`{ "payload": { "kind": "agentTurn", "memoryScope": "local-only" } }` sets it and
+`"memoryScope": null` clears it. The agent's `cron` tool refuses both. A patch that
+changes `payload.kind` away from `agentTurn` is refused while a scope is set,
+rather than dropping it; clear the scope first.
 
 ## Morning briefing starter
 
@@ -511,7 +532,7 @@ Creates an ordinary isolated cron job (it is not a second scheduler) that:
   or calendar tool the agent already has. **No account is required**; without
   one, those sections are skipped and the briefing says so;
 - carries `memoryScope: "local-only"`, so `MEMORY.md` and memory search are used
-  only when the model is on this machine and the result is not sent;
+  only when the model endpoint's base URL is loopback and the result is not sent;
 - sends the result nowhere (`delivery.mode: "none"`). It is in the run log and the
   job's session;
 - skips a briefing that would start more than 3 hours late (`--max-late`);

@@ -68,6 +68,12 @@ export type CronRunOutcome = {
   sources?: CronRunSource[];
   /** Every other tool call the run made, in order. */
   actions?: CronRunSource[];
+  /**
+   * Fallback models the run refused, each as "provider/model: reason". A
+   * `memoryScope: "local-only"` run whose earlier model had long-term memory
+   * refuses any later model whose endpoint is not loopback.
+   */
+  refusedFallbacks?: string[];
 };
 
 export type CronFailureAlert = {
@@ -137,7 +143,14 @@ export type CronRunSource = {
   detail?: string;
 };
 
-/** Agent-turn payload field: long-term memory only while nothing leaves the device. */
+/**
+ * Agent-turn payload field: long-term memory only while the result is not
+ * delivered and the model endpoint's base URL is loopback. It limits what
+ * reaches the model endpoint; it does not stop egress: a run that is granted
+ * memory keeps web_fetch, exec and its other tools. Loopback is a check on the
+ * endpoint, not on where the model is hosted (a local proxy to a hosted model
+ * passes it).
+ */
 export type CronMemoryScope = "local-only";
 
 export type CronPayload = { kind: "systemEvent"; text: string } | CronAgentTurnPayload;
@@ -157,11 +170,13 @@ type CronAgentTurnPayloadFields = {
   lightContext?: boolean;
   /**
    * `local-only`: the run may reach long-term memory (MEMORY.md, memory
-   * search) only when its result is not delivered anywhere AND the model
-   * endpoint it calls is on this machine. Otherwise it gets one tool, a
-   * workspace-only `read` that refuses MEMORY.md. Enforced in the agent
-   * runtime, not by the prompt. CLI-backed providers cannot be restricted, so
-   * the run refuses them.
+   * search) only when its result is not delivered anywhere AND the configured
+   * base URL of the model endpoint it calls is loopback. Otherwise it gets one
+   * tool, a workspace-only `read` that refuses MEMORY.md. Once one model in
+   * the run had memory, a fallback model whose endpoint is not loopback is
+   * refused (they share a transcript). Enforced in the agent runtime, not by
+   * the prompt. CLI-backed providers cannot be restricted, so the run refuses
+   * them. See {@link CronMemoryScope} for what it does not cover.
    */
   memoryScope?: CronMemoryScope;
   deliver?: boolean;
@@ -176,7 +191,10 @@ type CronAgentTurnPayload = {
 
 type CronAgentTurnPayloadPatch = {
   kind: "agentTurn";
-} & Partial<CronAgentTurnPayloadFields>;
+} & Partial<Omit<CronAgentTurnPayloadFields, "memoryScope">> & {
+    /** `null` removes the scope (owner-only; the agent's cron tool refuses it). */
+    memoryScope?: CronMemoryScope | null;
+  };
 
 export type CronJobState = {
   nextRunAtMs?: number;

@@ -268,10 +268,21 @@ export async function update(state: CronServiceState, id: string, patch: CronJob
   return await locked(state, async () => {
     warnIfDisabled(state, "update");
     await ensureLoaded(state, { skipRecompute: true });
-    const job = findJobOrThrow(state, id);
+    const current = findJobOrThrow(state, id);
     const now = state.deps.nowMs();
-    const wasEnabled = job.enabled;
+    const wasEnabled = current.enabled;
+    // applyJobPatch assigns field by field and validates as it goes, so a
+    // refused patch would otherwise leave the stored job half-changed in
+    // memory, to be written by the next persist. Patch a copy; swap it in
+    // only once every check has passed.
+    const job = structuredClone(current);
     applyJobPatch(job, patch, { defaultAgentId: state.deps.defaultAgentId });
+    if (state.store) {
+      const index = state.store.jobs.indexOf(current);
+      if (index >= 0) {
+        state.store.jobs[index] = job;
+      }
+    }
     if (!wasEnabled && job.enabled) {
       // Slots that fell while the job was paused were not missed; they were
       // declined. Restart catch-up reads this to leave them alone.
@@ -441,6 +452,7 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
       sessionKey: coreResult.sessionKey,
       sources: coreResult.sources,
       actions: coreResult.actions,
+      refusedFallbacks: coreResult.refusedFallbacks,
       runAtMs: startedAt,
       durationMs: job.state.lastDurationMs,
       nextRunAtMs: job.state.nextRunAtMs,

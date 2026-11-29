@@ -886,6 +886,9 @@ export async function runEmbeddedAttempt(
       model: params.model,
       workspaceDir: effectiveWorkspace,
     });
+    if (params.longTermMemoryAccess !== undefined) {
+      params.onLongTermMemoryGate?.({ granted: !memoryGate.withheld });
+    }
     if (memoryGate.withheld) {
       log.info(
         `embedded run: long-term memory withheld (access=${params.longTermMemoryAccess} endpoint=${params.model.baseUrl ?? "none"}); tools limited to ${memoryGate.tools.map((tool) => tool.name).join(",") || "none"}`,

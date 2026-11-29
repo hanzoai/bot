@@ -23,7 +23,10 @@ import {
   resolveHooksGmailModel,
   resolveThinkingDefault,
 } from "../../agents/model-selection.js";
-import type { LongTermMemoryAccess } from "../../agents/pi-embedded-runner/run/long-term-memory-gate.js";
+import {
+  LongTermMemoryEndpointRefusedError,
+  type LongTermMemoryAccess,
+} from "../../agents/pi-embedded-runner/run/long-term-memory-gate.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import {
   countActiveDescendantRuns,
@@ -311,11 +314,14 @@ export async function runCronIsolatedAgentTurn(params: {
   };
   // Tool calls the agent runtime recorded for the run, once it has run.
   let runToolCalls: { sources?: CronRunSource[]; actions?: CronRunSource[] } = {};
+  // Fallback models refused because an earlier model had long-term memory.
+  const refusedFallbacks: string[] = [];
   const withRunSession = (
     result: Omit<RunCronAgentTurnResult, "sessionId" | "sessionKey">,
   ): RunCronAgentTurnResult => ({
     ...result,
     ...runToolCalls,
+    ...(refusedFallbacks.length > 0 ? { refusedFallbacks: [...refusedFallbacks] } : {}),
     sessionId: runSessionId,
     sessionKey: runSessionKey,
   });
@@ -491,6 +497,8 @@ export async function runCronIsolatedAgentTurn(params: {
     memoryScope: agentPayload?.memoryScope,
     deliveryMode: deliveryPlan.mode,
   });
+  // Set once any model in this run was given long-term memory.
+  let longTermMemoryReached = false;
   // Usage per model invocation (each fallback candidate, each prompt retry);
   // the run's spend is their sum.
   const invocationUsage: Array<{ input: number; output: number }> = [];
@@ -578,45 +586,69 @@ export async function runCronIsolatedAgentTurn(params: {
             return result;
           }
           const usageSlot = invocationUsage.push({ input: 0, output: 0 }) - 1;
-          const result = await runEmbeddedPiAgent({
-            sessionId: cronSession.sessionEntry.sessionId,
-            sessionKey: agentSessionKey,
-            agentId,
-            trigger: "cron",
-            longTermMemoryAccess,
-            onUsage: (usage) => {
-              invocationUsage[usageSlot] = { input: usage.input, output: usage.output };
-              reportUsage();
-            },
-            messageChannel,
-            agentAccountId: resolvedDelivery.accountId,
-            sessionFile,
-            agentDir,
-            workspaceDir,
-            config: cfgWithAgentDefaults,
-            skillsSnapshot,
-            prompt: promptText,
-            lane: params.lane ?? "cron",
-            provider: providerOverride,
-            model: modelOverride,
-            authProfileId,
-            authProfileIdSource,
-            thinkLevel,
-            verboseLevel: resolvedVerboseLevel,
-            timeoutMs,
-            bootstrapContextMode: agentPayload?.lightContext ? "lightweight" : undefined,
-            bootstrapContextRunKind: "cron",
-            runId: cronSession.sessionEntry.sessionId,
-            // Only enforce an explicit message target when the cron delivery target
-            // was successfully resolved. When resolution fails the agent should not
-            // be blocked by a target it cannot satisfy (#27898).
-            requireExplicitMessageTarget: deliveryRequested && resolvedDelivery.ok,
-            disableMessageTool: deliveryRequested || deliveryPlan.mode === "none",
-            allowRateLimitCooldownProbe: runOptions?.allowRateLimitCooldownProbe,
-            abortSignal,
-            bootstrapPromptWarningSignaturesSeen,
-            bootstrapPromptWarningSignature,
-          });
+          // Every candidate shares one transcript. Once a model in this run
+          // has had long-term memory, a later one must itself pass the gate
+          // or it would receive what was read as history; the runtime
+          // refuses it before any model call and the fallback loop moves on.
+          const candidateMemoryAccess =
+            longTermMemoryAccess === "local-model-only" && longTermMemoryReached
+              ? "local-model-required"
+              : longTermMemoryAccess;
+          let result: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
+          try {
+            result = await runEmbeddedPiAgent({
+              sessionId: cronSession.sessionEntry.sessionId,
+              sessionKey: agentSessionKey,
+              agentId,
+              trigger: "cron",
+              longTermMemoryAccess: candidateMemoryAccess,
+              onLongTermMemoryGate: ({ granted }) => {
+                if (granted && longTermMemoryAccess === "local-model-only") {
+                  longTermMemoryReached = true;
+                }
+              },
+              onUsage: (usage) => {
+                invocationUsage[usageSlot] = { input: usage.input, output: usage.output };
+                reportUsage();
+              },
+              messageChannel,
+              agentAccountId: resolvedDelivery.accountId,
+              sessionFile,
+              agentDir,
+              workspaceDir,
+              config: cfgWithAgentDefaults,
+              skillsSnapshot,
+              prompt: promptText,
+              lane: params.lane ?? "cron",
+              provider: providerOverride,
+              model: modelOverride,
+              authProfileId,
+              authProfileIdSource,
+              thinkLevel,
+              verboseLevel: resolvedVerboseLevel,
+              timeoutMs,
+              bootstrapContextMode: agentPayload?.lightContext ? "lightweight" : undefined,
+              bootstrapContextRunKind: "cron",
+              runId: cronSession.sessionEntry.sessionId,
+              // Only enforce an explicit message target when the cron delivery target
+              // was successfully resolved. When resolution fails the agent should not
+              // be blocked by a target it cannot satisfy (#27898).
+              requireExplicitMessageTarget: deliveryRequested && resolvedDelivery.ok,
+              disableMessageTool: deliveryRequested || deliveryPlan.mode === "none",
+              allowRateLimitCooldownProbe: runOptions?.allowRateLimitCooldownProbe,
+              abortSignal,
+              bootstrapPromptWarningSignaturesSeen,
+              bootstrapPromptWarningSignature,
+            });
+          } catch (err) {
+            if (err instanceof LongTermMemoryEndpointRefusedError) {
+              refusedFallbacks.push(`${providerOverride}/${modelOverride}: ${err.message}`);
+              logWarn(
+                `[cron:${params.job.id}] fallback ${providerOverride}/${modelOverride} ${err.message}`,
+              );
+            }
+            throw err;
+          }
           bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
             result.meta?.systemPromptReport,
           );

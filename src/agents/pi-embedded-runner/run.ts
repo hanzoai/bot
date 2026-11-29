@@ -885,6 +885,7 @@ export async function runEmbeddedPiAgent(
             disableMessageTool: params.disableMessageTool,
             requireExplicitMessageTarget: params.requireExplicitMessageTarget,
             longTermMemoryAccess: params.longTermMemoryAccess,
+            onLongTermMemoryGate: params.onLongTermMemoryGate,
             provider,
             modelId,
             model,

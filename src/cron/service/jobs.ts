@@ -677,6 +677,13 @@ export function applyJobPatch(
 
 function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch): CronPayload {
   if (patch.kind !== existing.kind) {
+    // memoryScope is a privacy limit; a kind that cannot carry it must not
+    // quietly drop it. The owner clears it first (memoryScope: null).
+    if (existing.kind === "agentTurn" && existing.memoryScope && patch.kind !== "agentTurn") {
+      throw new Error(
+        `cron.update: changing payload.kind to "${patch.kind}" would drop memoryScope "${existing.memoryScope}"; clear it first with payload: { kind: "agentTurn", memoryScope: null }`,
+      );
+    }
     return buildPayloadFromPatch(patch);
   }
 
@@ -722,6 +729,13 @@ function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch): CronP
   }
   if (typeof patch.bestEffortDeliver === "boolean") {
     next.bestEffortDeliver = patch.bestEffortDeliver;
+  }
+  if ("memoryScope" in patch) {
+    if (patch.memoryScope === null || patch.memoryScope === undefined) {
+      delete next.memoryScope;
+    } else {
+      next.memoryScope = patch.memoryScope;
+    }
   }
   return next;
 }
@@ -791,6 +805,7 @@ function buildPayloadFromPatch(patch: CronPayloadPatch): CronPayload {
     channel: patch.channel,
     to: patch.to,
     bestEffortDeliver: patch.bestEffortDeliver,
+    ...(patch.memoryScope ? { memoryScope: patch.memoryScope } : {}),
   };
 }
 

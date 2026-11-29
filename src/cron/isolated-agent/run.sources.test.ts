@@ -15,6 +15,8 @@ const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
 // Loaded after the harness so they see its mocks.
 const { resolveCronDeliveryPlan } = await import("../delivery.js");
 const { resolveCronLongTermMemoryAccess } = await import("./run.js");
+const { LongTermMemoryEndpointRefusedError } =
+  await import("../../agents/pi-embedded-runner/run/long-term-memory-gate.js");
 
 type FallbackRun = (
   provider: string,
@@ -217,5 +219,94 @@ describe("runCronIsolatedAgentTurn — long-term memory scope", () => {
     expect(runEmbeddedPiAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ longTermMemoryAccess: undefined }),
     );
+  });
+});
+
+describe("runCronIsolatedAgentTurn — fallback after long-term memory", () => {
+  setupRunCronIsolatedAgentTurnSuite();
+
+  type EmbeddedParams = {
+    longTermMemoryAccess?: string;
+    onLongTermMemoryGate?: (decision: { granted: boolean }) => void;
+  };
+
+  const scopedUndelivered = () => {
+    vi.mocked(resolveCronDeliveryPlan).mockReturnValueOnce({
+      mode: "none",
+      requested: false,
+    } as never);
+    return makeIsolatedAgentTurnJob({
+      payload: { kind: "agentTurn", message: "brief me", memoryScope: "local-only" },
+      delivery: { mode: "none" },
+    });
+  };
+
+  /** Emulates the runtime gate: local-model-required refuses a remote endpoint before any call. */
+  const runtimeFor =
+    (endpointIsLocal: boolean, outcome: "ok" | "throw") => async (params: EmbeddedParams) => {
+      if (params.longTermMemoryAccess === "local-model-required" && !endpointIsLocal) {
+        throw new LongTermMemoryEndpointRefusedError("https://api.anthropic.com");
+      }
+      params.onLongTermMemoryGate?.({ granted: endpointIsLocal });
+      if (outcome === "throw") {
+        throw new Error("local model crashed");
+      }
+      return { payloads: [{ text: "Your briefing" }], meta: { agentMeta: {} } };
+    };
+
+  const accessPerCall = () =>
+    runEmbeddedPiAgentMock.mock.calls.map(
+      ([params]) => (params as EmbeddedParams).longTermMemoryAccess,
+    );
+
+  it("refuses a remote fallback once a local model had long-term memory, and records why", async () => {
+    const job = scopedUndelivered();
+    fallbackThrough([
+      ["ollama", "llama3.2"],
+      ["anthropic", "claude-sonnet-4-6"],
+    ]);
+    runEmbeddedPiAgentMock
+      .mockImplementationOnce(runtimeFor(true, "throw"))
+      .mockImplementationOnce(runtimeFor(false, "ok"));
+
+    const result = await runCronIsolatedAgentTurn(makeIsolatedAgentTurnParams({ job }));
+
+    expect(accessPerCall()).toEqual(["local-model-only", "local-model-required"]);
+    expect(result.status).toBe("error");
+    expect(result.refusedFallbacks).toEqual([
+      "anthropic/claude-sonnet-4-6: refused: endpoint https://api.anthropic.com is not a loopback address, and an earlier model in this run already had long-term memory in the same transcript",
+    ]);
+  });
+
+  it("still falls back to another loopback model after memory was reached", async () => {
+    const job = scopedUndelivered();
+    fallbackThrough([
+      ["ollama", "llama3.2"],
+      ["ollama", "qwen3"],
+    ]);
+    runEmbeddedPiAgentMock
+      .mockImplementationOnce(runtimeFor(true, "throw"))
+      .mockImplementationOnce(runtimeFor(true, "ok"));
+
+    const result = await runCronIsolatedAgentTurn(makeIsolatedAgentTurnParams({ job }));
+
+    expect(result.status).toBe("ok");
+    expect(result.refusedFallbacks).toBeUndefined();
+  });
+
+  it("leaves a remote fallback gated, not refused, when no earlier model had memory", async () => {
+    const job = scopedUndelivered();
+    fallbackThrough([
+      ["anthropic", "claude-sonnet-4-6"],
+      ["openai", "gpt-4"],
+    ]);
+    runEmbeddedPiAgentMock
+      .mockImplementationOnce(runtimeFor(false, "throw"))
+      .mockImplementationOnce(runtimeFor(false, "ok"));
+
+    const result = await runCronIsolatedAgentTurn(makeIsolatedAgentTurnParams({ job }));
+
+    expect(accessPerCall()).toEqual(["local-model-only", "local-model-only"]);
+    expect(result.status).toBe("ok");
   });
 });

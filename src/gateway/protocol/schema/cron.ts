@@ -2,7 +2,7 @@ import { Type, type TSchema } from "@sinclair/typebox";
 import { CRON_SERVER_OWNED_STATE_KEYS } from "../../../cron/types.js";
 import { NonEmptyString } from "./primitives.js";
 
-function cronAgentTurnPayloadSchema(params: { message: TSchema }) {
+function cronAgentTurnPayloadSchema(params: { message: TSchema; memoryScope?: TSchema }) {
   return Type.Object(
     {
       kind: Type.Literal("agentTurn"),
@@ -13,7 +13,7 @@ function cronAgentTurnPayloadSchema(params: { message: TSchema }) {
       timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
       allowUnsafeExternalContent: Type.Optional(Type.Boolean()),
       lightContext: Type.Optional(Type.Boolean()),
-      memoryScope: Type.Optional(Type.Literal("local-only")),
+      memoryScope: Type.Optional(params.memoryScope ?? Type.Literal("local-only")),
       deliver: Type.Optional(Type.Boolean()),
       channel: Type.Optional(Type.String()),
       to: Type.Optional(Type.String()),
@@ -137,7 +137,11 @@ export const CronPayloadPatchSchema = Type.Union([
     },
     { additionalProperties: false },
   ),
-  cronAgentTurnPayloadSchema({ message: Type.Optional(NonEmptyString) }),
+  cronAgentTurnPayloadSchema({
+    message: Type.Optional(NonEmptyString),
+    // A patch may clear the scope; the agent's cron tool refuses any change to it.
+    memoryScope: Type.Union([Type.Literal("local-only"), Type.Null()]),
+  }),
 ]);
 
 // Bounds mirror src/cron/run-policy.ts (CRON_MIN_MAX_LATE_MS, CRON_MIN_BUDGET_WINDOW_MS).
@@ -388,6 +392,7 @@ export const CronRunLogEntrySchema = Type.Object(
     nextRunAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     sources: Type.Optional(Type.Array(CronRunSourceSchema)),
     actions: Type.Optional(Type.Array(CronRunSourceSchema)),
+    refusedFallbacks: Type.Optional(Type.Array(Type.String())),
     model: Type.Optional(Type.String()),
     provider: Type.Optional(Type.String()),
     usage: Type.Optional(

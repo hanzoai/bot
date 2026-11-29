@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../../pi-tools.types.js";
 import {
+  LongTermMemoryEndpointRefusedError,
   applyLongTermMemoryGate,
   isLongTermMemoryAllowed,
   isLoopbackModelEndpoint,
@@ -56,6 +57,31 @@ describe("long-term memory gate", () => {
     expect(isLongTermMemoryAllowed("none", LOCAL)).toBe(false);
     expect(isLongTermMemoryAllowed(undefined, REMOTE)).toBe(true);
     expect(isLongTermMemoryAllowed("full", REMOTE)).toBe(true);
+  });
+
+  it("refuses a non-loopback endpoint outright under local-model-required, before building tools", () => {
+    expect(isLongTermMemoryAllowed("local-model-required", LOCAL)).toBe(true);
+    expect(() => isLongTermMemoryAllowed("local-model-required", REMOTE)).toThrow(
+      LongTermMemoryEndpointRefusedError,
+    );
+    expect(() =>
+      applyLongTermMemoryGate({
+        tools: [fakeTool("read"), fakeTool("exec")],
+        access: "local-model-required",
+        model: REMOTE,
+        workspaceDir: workspace,
+      }),
+    ).toThrow(
+      "refused: endpoint https://api.hanzo.ai/v1 is not a loopback address, and an earlier model in this run already had long-term memory in the same transcript",
+    );
+    const local = applyLongTermMemoryGate({
+      tools: [fakeTool("read"), fakeTool("exec")],
+      access: "local-model-required",
+      model: LOCAL,
+      workspaceDir: workspace,
+    });
+    expect(local.withheld).toBe(false);
+    expect(local.tools.map((tool) => tool.name)).toEqual(["read", "exec"]);
   });
 
   it("keeps the tool list unchanged when memory is allowed", () => {

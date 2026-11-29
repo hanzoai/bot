@@ -81,19 +81,22 @@ describe("runEmbeddedPiAgent run usage totals", () => {
 
   it("passes the message-tool, explicit-target and memory settings through to the attempt", async () => {
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ promptError: null }));
+    const onLongTermMemoryGate = vi.fn();
 
     await runEmbeddedPiAgent({
       ...baseParams,
       disableMessageTool: true,
       requireExplicitMessageTarget: true,
-      longTermMemoryAccess: "none",
+      longTermMemoryAccess: "local-model-required",
+      onLongTermMemoryGate,
     });
 
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledWith(
       expect.objectContaining({
         disableMessageTool: true,
         requireExplicitMessageTarget: true,
-        longTermMemoryAccess: "none",
+        longTermMemoryAccess: "local-model-required",
+        onLongTermMemoryGate,
       }),
     );
   });

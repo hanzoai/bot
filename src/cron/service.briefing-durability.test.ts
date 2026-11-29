@@ -654,4 +654,109 @@ describe("durable briefing schedule", () => {
       h.cron.stop();
     });
   });
+
+  describe("memoryScope through cron.update (the owner path)", () => {
+    const scoped = () =>
+      briefingJob({
+        payload: {
+          kind: "agentTurn",
+          message: "Write my morning briefing.",
+          memoryScope: "local-only",
+        },
+      });
+
+    it("sets the scope on an existing job and clears it with null", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob());
+
+      const set = await h.cron.update(job.id, {
+        payload: { kind: "agentTurn", memoryScope: "local-only" },
+      });
+      expect(set.payload).toEqual({
+        kind: "agentTurn",
+        message: "Write my morning briefing.",
+        memoryScope: "local-only",
+      });
+
+      const cleared = await h.cron.update(job.id, {
+        payload: { kind: "agentTurn", memoryScope: null },
+      });
+      expect(cleared.payload).toEqual({ kind: "agentTurn", message: "Write my morning briefing." });
+      h.cron.stop();
+    });
+
+    it("keeps the scope across an unrelated payload edit", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath });
+      await h.cron.start();
+      const job = await h.cron.add(scoped());
+      const updated = await h.cron.update(job.id, {
+        payload: { kind: "agentTurn", message: "Shorter, please." },
+      });
+      expect(updated.payload).toMatchObject({
+        message: "Shorter, please.",
+        memoryScope: "local-only",
+      });
+      h.cron.stop();
+    });
+
+    it("refuses a kind change that would drop the scope (the reviewer's two-step probe)", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath });
+      await h.cron.start();
+      // No budget, so only the scope stands in the way.
+      const job = await h.cron.add(scoped());
+
+      await expect(
+        h.cron.update(job.id, {
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "x" },
+        }),
+      ).rejects.toThrow(
+        'cron.update: changing payload.kind to "systemEvent" would drop memoryScope "local-only"; clear it first with payload: { kind: "agentTurn", memoryScope: null }',
+      );
+      const after = await getJob(h.cron, job.id);
+      expect(after.payload).toMatchObject({ kind: "agentTurn", memoryScope: "local-only" });
+      expect(after.sessionTarget).toBe("isolated");
+      h.cron.stop();
+    });
+
+    it("leaves the job untouched when any part of a patch is refused", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob());
+      await expect(
+        h.cron.update(job.id, { name: "renamed", budget: { maxTokens: 0 } }),
+      ).rejects.toThrow(/budget.maxTokens must be a positive integer/);
+      // Neither in memory nor after the next write.
+      expect((await getJob(h.cron, job.id)).name).toBe("Morning briefing");
+      await h.cron.update(job.id, { description: "x" });
+      expect((await getJob(h.cron, job.id)).name).toBe("Morning briefing");
+      h.cron.stop();
+    });
+
+    it("carries a scope given with a kind change to agentTurn", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath });
+      await h.cron.start();
+      const job = await h.cron.add({
+        name: "main",
+        enabled: true,
+        schedule: { kind: "cron", expr: "0 7 * * *", tz: TZ },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "hi" },
+      });
+      const updated = await h.cron.update(job.id, {
+        sessionTarget: "isolated",
+        delivery: { mode: "none" },
+        payload: { kind: "agentTurn", message: "brief", memoryScope: "local-only" },
+      });
+      expect(updated.payload).toMatchObject({ kind: "agentTurn", memoryScope: "local-only" });
+      h.cron.stop();
+    });
+  });
 });

@@ -29,6 +29,7 @@ export type CronEvent = {
   nextRunAtMs?: number;
   sources?: CronRunSource[];
   actions?: CronRunSource[];
+  refusedFallbacks?: string[];
 } & CronRunTelemetry;
 
 export type Logger = {

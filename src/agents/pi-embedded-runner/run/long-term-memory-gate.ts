@@ -9,18 +9,39 @@ import { DEFAULT_MEMORY_ALT_FILENAME, DEFAULT_MEMORY_FILENAME } from "../../work
  * the memory tools, whose index includes it).
  *
  * - `full`: no restriction (the default for every run that does not ask).
- * - `local-model-only`: allowed only when the model endpoint this attempt
- *   calls is on this machine (a loopback base URL). Decided per attempt, so a
- *   fallback to a remote provider loses access.
+ * - `local-model-only`: allowed only when the configured base URL of the
+ *   endpoint this attempt calls is a loopback address. That is a check on the
+ *   endpoint, not on where the model is hosted: a local proxy to a hosted
+ *   model passes it.
+ * - `local-model-required`: for a later model in a run whose earlier model
+ *   already had long-term memory. Its transcript may hold what was read, so
+ *   an endpoint that fails the loopback check is refused outright, before any
+ *   model call ({@link LongTermMemoryEndpointRefusedError}); a loopback one
+ *   gets full access.
  * - `none`: never.
  *
  * When access is withheld the run keeps exactly one tool, `read`, confined to
  * the workspace and refusing `MEMORY.md` / `memory.md` by file identity (so a
  * symlink or hard link to it is refused too). An allowlist rather than a
  * denylist: exec, grep, session history, memory search and every plugin tool
- * are other ways to the same bytes.
+ * are other ways to the same bytes. When access is granted, nothing is
+ * removed: web_fetch, exec and the rest stay available, so the gate limits
+ * what reaches the model endpoint, not what the run can send elsewhere.
  */
-export type LongTermMemoryAccess = "full" | "local-model-only" | "none";
+export type LongTermMemoryAccess = "full" | "local-model-only" | "local-model-required" | "none";
+
+/**
+ * Thrown (before any model call) when a `local-model-required` attempt's
+ * endpoint is not loopback. The model-fallback loop skips the candidate.
+ */
+export class LongTermMemoryEndpointRefusedError extends Error {
+  constructor(endpoint: string | undefined) {
+    super(
+      `refused: endpoint ${endpoint ?? "(none)"} is not a loopback address, and an earlier model in this run already had long-term memory in the same transcript`,
+    );
+    this.name = "LongTermMemoryEndpointRefusedError";
+  }
+}
 
 /** The only tool kept when long-term memory is withheld. */
 export const MEMORY_WITHHELD_TOOL_ALLOWLIST: ReadonlySet<string> = new Set(["read"]);
@@ -50,6 +71,9 @@ export function isLongTermMemoryAllowed(
   }
   if (access === "none") {
     return false;
+  }
+  if (access === "local-model-required" && !isLoopbackModelEndpoint(model)) {
+    throw new LongTermMemoryEndpointRefusedError(model.baseUrl);
   }
   return isLoopbackModelEndpoint(model);
 }

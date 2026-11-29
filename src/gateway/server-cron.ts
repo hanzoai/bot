@@ -492,6 +492,7 @@ export function buildGatewayCronService(params: {
             nextRunAtMs: evt.nextRunAtMs,
             sources: evt.sources,
             actions: evt.actions,
+            refusedFallbacks: evt.refusedFallbacks,
             model: evt.model,
             provider: evt.provider,
             usage: evt.usage,

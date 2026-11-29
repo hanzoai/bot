@@ -28,6 +28,8 @@ export type CronRunLogEntry = {
   sources?: CronRunSource[];
   /** Every other tool call the run made (writes, sends, exec, plugin tools). */
   actions?: CronRunSource[];
+  /** Fallback models the run refused, with the reason. */
+  refusedFallbacks?: string[];
 } & CronRunTelemetry;
 
 function parseRunSources(value: unknown): CronRunSource[] | undefined {
@@ -353,6 +355,14 @@ function parseAllRunLogEntries(raw: string, opts?: { jobId?: string }): CronRunL
       const actions = parseRunSources(obj.actions);
       if (actions) {
         entry.actions = actions;
+      }
+      if (Array.isArray(obj.refusedFallbacks)) {
+        const refused = obj.refusedFallbacks.filter(
+          (item): item is string => typeof item === "string" && item.trim().length > 0,
+        );
+        if (refused.length > 0) {
+          entry.refusedFallbacks = refused;
+        }
       }
       parsed.push(entry);
     } catch {

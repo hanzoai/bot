@@ -65,7 +65,7 @@ export function registerCronBriefingCommand(cron: Command) {
     cron
       .command("briefing")
       .description(
-        "Create the morning-briefing starter: a daily isolated agent run that reads your workspace notes, records what it read, and sends the result nowhere unless --announce. The model call goes to the agent's configured provider (or --model); MEMORY.md and memory search are only reachable when that endpoint is on this machine and the result is not sent",
+        "Create the morning-briefing starter: a daily isolated agent run that reads your workspace notes, records what it read, and sends the result nowhere unless --announce. The model call goes to the agent's configured provider (or --model); MEMORY.md and memory search are only reachable when that endpoint's base URL is loopback and the result is not sent",
       )
       .option("--at <HH:MM>", "Local time to run, 24-hour", "07:00")
       .option("--tz <iana>", "Timezone for --at (default: this machine's timezone)")
@@ -74,7 +74,7 @@ export function registerCronBriefingCommand(cron: Command) {
       .option("--agent <id>", "Agent to run the briefing as")
       .option(
         "--model <model>",
-        "Model override (provider/model); a provider on this machine (e.g. ollama/<model>) is needed for MEMORY.md",
+        "Model override (provider/model); a provider with a loopback endpoint (e.g. ollama/<model>) is needed for MEMORY.md",
       )
       .option("--max-late <duration>", "Skip a briefing that would start this late (default 3h)")
       .option("--max-tokens <n>", "Token cap per 24h (default 100000)")
