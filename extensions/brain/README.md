@@ -83,4 +83,4 @@ The `memory` extension exposes `registerBackend(name, factory)`. Anyone can ship
 | Channels         | 0 (BYO gateway)                 | 30+ (Slack/Discord/WhatsApp/Telegram/iMessage/…)            |
 | Voice            | Twilio + Realtime via Hanzo Bot | Twilio/Telnyx/Plivo + LiveKit native                        |
 | Mobile apps      | none                            | iOS / Android / macOS ship with the bot                     |
-| Pricing model    | single-user                     | multi-tenant, shared credits via Hanzo Node                 |
+| Tenancy          | single-user                     | multi-tenant                                                |

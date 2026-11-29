@@ -1,9 +1,11 @@
 /**
  * Tests for the billing gate.
  *
- * Free tier: $5 starter credit granted at signup (no card required).
- * Gate allows requests while credit balance > 0 or subscription is active.
- * Card is still verified via pre-auth when users voluntarily add one.
+ * The gate grants no credit of its own: it reads the org's balance and
+ * subscription from Commerce. Paid usage is served while the balance is above
+ * zero or a subscription is active; the free plan's own models are served at
+ * zero balance (CLAUDE.md, Billing Flow). What an account starts with is
+ * Commerce's to set, so the balances below are arbitrary.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,9 +48,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("checkBillingAllowance — free tier with starter credit", () => {
-  it("allows new user with $5 starter credit (no card required)", async () => {
-    mockBalance(500); // $5.00 starter credit
+describe("checkBillingAllowance — balance and subscription", () => {
+  it("allows a positive balance with no subscription and no card", async () => {
+    mockBalance(500); // any balance above zero
     mockSubscription(false);
 
     const result = await checkBillingAllowance({ iamConfig: IAM_CONFIG, tenant: TENANT });

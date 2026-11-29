@@ -24,8 +24,8 @@ describe("calculateMarketplacePrice", () => {
     });
 
     // Sonnet 4: $3/$15 per MTok
-    // Input: 1M tokens * $3/MTok = $3.00 = 300 cents
-    // Output: 100K tokens * $15/MTok = $1.50 = 150 cents
+    // Sonnet input: 1M tokens * $3/MTok = $3.00 = 300 cents
+    // Sonnet output: 100K tokens * $15/MTok = $1.50 = 150 cents
     // List total: 450 cents
     // Buyer pays 60%: 270 cents
     // Platform 20% of buyer cost: 54 cents

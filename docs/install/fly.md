@@ -484,7 +484,7 @@ The ngrok tunnel runs inside the container and provides a public webhook URL wit
 
 With the recommended config (`shared-cpu-2x`, 2GB RAM):
 
-- ~$10-15/month depending on usage
+- ~$10-15/month on Fly.io, depending on usage
 - Free tier includes some allowance
 
 See [Fly.io pricing](https://fly.io/docs/about/pricing/) for details.

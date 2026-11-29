@@ -484,9 +484,10 @@ describe("gateway server cron", () => {
       const statusRes = await rpcReq(ws, "cron.status", {});
       expect(statusRes.ok).toBe(true);
       const statusPayload = statusRes.payload as
-        | { enabled?: unknown; storePath?: unknown }
+        | { enabled?: unknown; storePath?: unknown; timezone?: unknown }
         | undefined;
       expect(statusPayload?.enabled).toBe(true);
+      expect(statusPayload?.timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
       const storePath = typeof statusPayload?.storePath === "string" ? statusPayload.storePath : "";
       expect(storePath).toContain("jobs.json");
 

@@ -5,12 +5,34 @@ import type { CronSchedule } from "./types.js";
 const CRON_EVAL_CACHE_MAX = 512;
 const cronEvalCache = new Map<string, Cron>();
 
-function resolveCronTimezone(tz?: string) {
+function isUsableTimezone(zone: string | undefined): zone is string {
+  if (!zone) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The zone a cron expression is evaluated in: its own `tz`, else the gateway
+ * host's zone. `cron.status` reports the fallback so clients can show it.
+ *
+ * An unusable host TZ (an unknown name, or empty) leaves the process clock on
+ * UTC, yet Node resolves it to `undefined` or `"Etc/Unknown"`, and croner
+ * throws on the latter for every tz-less routine. Both fall back to "UTC",
+ * the zone the host is actually running in.
+ */
+export function resolveCronTimezone(tz?: string): string {
   const trimmed = typeof tz === "string" ? tz.trim() : "";
   if (trimmed) {
     return trimmed;
   }
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const host = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return isUsableTimezone(host) ? host : "UTC";
 }
 
 function resolveCachedCron(expr: string, timezone: string): Cron {

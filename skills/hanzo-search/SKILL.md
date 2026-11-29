@@ -146,7 +146,7 @@ python3 {baseDir}/scripts/chat.py \
 
 ## Billing
 
-Each search query is billed per the Hanzo Search pricing tier. RAG chat queries include both the search cost and the LLM generation cost. Usage is tracked automatically through the bot gateway.
+This skill states no price. Its scripts call `https://search.hanzo.ai` (or `HANZO_SEARCH_BASE_URL` / `HANZO_CHAT_BASE_URL`) directly with the bearer in `HANZO_SEARCH_KEY` or `HANZO_API_KEY`, so each call is made as that key's account. The calls do not pass through the bot gateway, and the gateway does not record them.
 
 ## Environment Variables
 

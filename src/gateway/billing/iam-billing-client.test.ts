@@ -136,9 +136,9 @@ describe("getSubscriptionStatus", () => {
     const pro = {
       id: "sub-2",
       userId: "user-1",
-      planId: "plan-pro",
+      planId: "plan-example",
       status: "trialing",
-      plan: { id: "plan-pro", name: "Pro", price: 2000, currency: "usd", interval: "month" },
+      plan: { id: "plan-example", name: "Example", price: 100, currency: "usd", interval: "month" },
     };
     const fetchMock = routedFetch(() =>
       json({ subscriptions: [{ id: "sub-1", status: "canceled" }, pro], count: 2 }),

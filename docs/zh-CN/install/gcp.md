@@ -20,7 +20,7 @@ x-i18n:
 
 使用 Docker 在 GCP Compute Engine VM 上运行持久化的 HanzoBot Gateway 网关，具有持久状态、内置二进制文件和安全的重启行为。
 
-如果你想要"HanzoBot 24/7 大约 $5-12/月"，这是在 Google Cloud 上的可靠设置。
+如果你想在自己托管的 VM 上 24/7 运行 HanzoBot，这是可靠的设置：Google Cloud VM 大约 $5-12/月，价格由 Google 决定。
 价格因机器类型和区域而异；选择适合你工作负载的最小 VM，如果遇到 OOM 则扩容。
 
 ## 我们在做什么（简单说明）？

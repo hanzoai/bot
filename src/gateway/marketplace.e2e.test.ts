@@ -59,7 +59,7 @@ function httpPost(
         res.on("end", () => {
           resolve({
             status: res.statusCode ?? 0,
-            headers: res.headers as Record<string, string | string[] | undefined>,
+            headers: res.headers,
             body: Buffer.concat(chunks).toString("utf8"),
           });
         });
@@ -116,7 +116,7 @@ function httpPostSse(
           }
           resolve({
             status: res.statusCode ?? 0,
-            headers: res.headers as Record<string, string | string[] | undefined>,
+            headers: res.headers,
             events,
           });
         });
@@ -746,7 +746,7 @@ describe("marketplace e2e", () => {
         },
       });
 
-      // Fallback: $3/$15 per MTok
+      // Fallback (Sonnet list price): $3/$15 per MTok
       expect(pricing.buyerCostCents).toBeGreaterThan(0);
       expect(pricing.sellerEarningsCents).toBeGreaterThan(0);
       expect(pricing.platformFeeCents).toBeGreaterThan(0);

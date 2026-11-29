@@ -52,7 +52,7 @@ x-i18n:
 3. 选择：
    - **Region：** 离你（或你的用户）最近的地区
    - **Image：** Ubuntu 24.04 LTS
-   - **Size：** Basic → Regular → **$6/mo**（1 vCPU、1GB RAM、25GB SSD）
+   - **Size：** Basic → Regular → **$6/mo droplet**（1 vCPU、1GB RAM、25GB SSD）
    - **Authentication：** SSH 密钥（推荐）或密码
 4. 点击 **Create Droplet**
 5. 记下 IP 地址

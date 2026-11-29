@@ -696,6 +696,8 @@ extension GatewayConnection {
         let storePath: String
         let jobs: Int
         let nextWakeAtMs: Int?
+        /// IANA zone a cron schedule without its own `tz` fires in.
+        let timezone: String?
     }
 
     func cronStatus() async throws -> CronSchedulerStatus {

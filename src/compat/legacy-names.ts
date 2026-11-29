@@ -12,4 +12,4 @@ export const MANIFEST_KEY = PROJECT_NAME;
  */
 export const LEGACY_MANIFEST_KEYS = ["hanzo-bot", "openclaw", "clawdbot"] as const;
 
-export const MACOS_APP_SOURCES_DIR = "apps/macos/Sources/HanzoBot" as const;
+export const MACOS_APP_SOURCES_DIR = "apps/macos/Sources/Bot" as const;

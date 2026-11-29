@@ -1,3 +1,4 @@
+import { resolveCronTimezone } from "../schedule.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
 import {
   applyJobPatch,
@@ -10,7 +11,7 @@ import {
   recomputeNextRunsForMaintenance,
 } from "./jobs.js";
 import { locked } from "./locked.js";
-import type { CronServiceState } from "./state.js";
+import type { CronServiceState, CronStatusSummary } from "./state.js";
 import { ensureLoaded, persist, warnIfDisabled } from "./store.js";
 import {
   applyJobResult,
@@ -131,7 +132,7 @@ export function stop(state: CronServiceState) {
   stopTimer(state);
 }
 
-export async function status(state: CronServiceState) {
+export async function status(state: CronServiceState): Promise<CronStatusSummary> {
   return await locked(state, async () => {
     await ensureLoadedForRead(state);
     return {
@@ -139,6 +140,7 @@ export async function status(state: CronServiceState) {
       storePath: state.deps.storePath,
       jobs: state.store?.jobs.length ?? 0,
       nextWakeAtMs: state.deps.cronEnabled ? (nextWakeAtMs(state) ?? null) : null,
+      timezone: resolveCronTimezone(),
     };
   });
 }
