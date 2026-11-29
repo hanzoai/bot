@@ -1,5 +1,5 @@
+import { resolveCronTimezone } from "../schedule.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
-import type { CronServiceState } from "./state.js";
 import {
   applyJobPatch,
   computeJobNextRunAtMs,
@@ -11,6 +11,7 @@ import {
   recomputeNextRunsForMaintenance,
 } from "./jobs.js";
 import { locked } from "./locked.js";
+import type { CronServiceState } from "./state.js";
 import { ensureLoaded, persist, warnIfDisabled } from "./store.js";
 import {
   applyJobResult,
@@ -139,6 +140,8 @@ export async function status(state: CronServiceState) {
       storePath: state.deps.storePath,
       jobs: state.store?.jobs.length ?? 0,
       nextWakeAtMs: state.deps.cronEnabled ? (nextWakeAtMs(state) ?? null) : null,
+      /** IANA zone a cron schedule without its own `tz` fires in. */
+      timezone: resolveCronTimezone(),
     };
   });
 }

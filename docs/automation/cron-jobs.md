@@ -118,7 +118,8 @@ Cron supports three schedule kinds:
 - `cron`: 5-field cron expression (or 6-field with seconds) with optional IANA timezone.
 
 Cron expressions use `croner`. If a timezone is omitted, the Gateway host’s
-local timezone is used.
+local timezone is used; `cron.status` (`hanzo-bot cron status`) reports that zone as
+`timezone`, so a client can show the trigger in the zone it actually fires in.
 
 To reduce top-of-hour load spikes across many gateways, HanzoBot applies a
 deterministic per-job stagger window of up to 5 minutes for recurring
@@ -658,7 +659,7 @@ hanzo-bot system event --mode now --text "Next heartbeat: check battery."
 
 - Check cron is enabled: `cron.enabled` and `BOT_SKIP_CRON`.
 - Check the Gateway is running continuously (cron runs inside the Gateway process).
-- For `cron` schedules: confirm timezone (`--tz`) vs the host timezone.
+- For `cron` schedules: confirm timezone (`--tz`) vs the host timezone (`timezone` in `hanzo-bot cron status`).
 
 ### A recurring job keeps delaying after failures
 

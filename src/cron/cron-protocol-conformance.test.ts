@@ -29,7 +29,9 @@ function extractDeliveryModes(schema: SchemaLike): string[] {
   return Array.from(new Set(unionModes));
 }
 
-const UI_FILES = ["ui/src/ui/types.ts", "ui/src/ui/ui-types.ts", "ui/src/ui/views/cron.ts"];
+// The Lit control UI (`ui/`) was retired in 635dffde60 for the externally built
+// admin SPA (hanzoai/admin, synced into dist/control-ui). The in-repo client of
+// the cron protocol is the macOS app, so that is what this test holds to it.
 
 const SWIFT_MODEL_CANDIDATES = [`${MACOS_APP_SOURCES_DIR}/CronModels.swift`];
 const SWIFT_STATUS_CANDIDATES = [`${MACOS_APP_SOURCES_DIR}/GatewayConnection.swift`];
@@ -51,20 +53,11 @@ async function resolveSwiftFiles(cwd: string, candidates: string[]): Promise<str
 }
 
 describe("cron protocol conformance", () => {
-  it("ui + swift include all cron delivery modes from gateway schema", async () => {
-    const modes = extractDeliveryModes(CronDeliverySchema as SchemaLike);
+  it("swift includes all cron delivery modes from gateway schema", async () => {
+    const modes = extractDeliveryModes(CronDeliverySchema);
     expect(modes.length).toBeGreaterThan(0);
 
     const cwd = process.cwd();
-    for (const relPath of UI_FILES) {
-      const content = await fs.readFile(path.join(cwd, relPath), "utf-8");
-      for (const mode of modes) {
-        expect(content.includes(`"${mode}"`), `${relPath} missing delivery mode ${mode}`).toBe(
-          true,
-        );
-      }
-    }
-
     const swiftModelFiles = await resolveSwiftFiles(cwd, SWIFT_MODEL_CANDIDATES);
     for (const relPath of swiftModelFiles) {
       const content = await fs.readFile(path.join(cwd, relPath), "utf-8");
@@ -75,17 +68,15 @@ describe("cron protocol conformance", () => {
     }
   });
 
-  it("cron status shape matches gateway fields in UI + Swift", async () => {
+  it("cron status shape matches gateway fields in Swift", async () => {
     const cwd = process.cwd();
-    const uiTypes = await fs.readFile(path.join(cwd, "ui/src/ui/types.ts"), "utf-8");
-    expect(uiTypes.includes("export type CronStatus")).toBe(true);
-    expect(uiTypes.includes("jobs:")).toBe(true);
-    expect(uiTypes.includes("jobCount")).toBe(false);
-
     const [swiftRelPath] = await resolveSwiftFiles(cwd, SWIFT_STATUS_CANDIDATES);
     const swiftPath = path.join(cwd, swiftRelPath);
     const swift = await fs.readFile(swiftPath, "utf-8");
     expect(swift.includes("struct CronSchedulerStatus")).toBe(true);
     expect(swift.includes("let jobs:")).toBe(true);
+    expect(swift.includes("jobCount")).toBe(false);
+    // cron.status reports the zone a tz-less cron schedule fires in.
+    expect(swift).toMatch(/\blet timezone: String\?/);
   });
 });

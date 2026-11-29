@@ -1,11 +1,15 @@
 import { Cron } from "croner";
-import type { CronSchedule } from "./types.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
+import type { CronSchedule } from "./types.js";
 
 const CRON_EVAL_CACHE_MAX = 512;
 const cronEvalCache = new Map<string, Cron>();
 
-function resolveCronTimezone(tz?: string) {
+/**
+ * The zone a cron expression is evaluated in: its own `tz`, else the gateway
+ * host's zone. `cron.status` reports the fallback so clients can show it.
+ */
+export function resolveCronTimezone(tz?: string): string {
   const trimmed = typeof tz === "string" ? tz.trim() : "";
   if (trimmed) {
     return trimmed;
