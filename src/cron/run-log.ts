@@ -24,8 +24,10 @@ export type CronRunLogEntry = {
   runAtMs?: number;
   durationMs?: number;
   nextRunAtMs?: number;
-  /** Tool calls the run made, measured by the agent runtime. */
+  /** Read-only tool calls the run made, measured by the agent runtime. */
   sources?: CronRunSource[];
+  /** Every other tool call the run made (writes, sends, exec, plugin tools). */
+  actions?: CronRunSource[];
 } & CronRunTelemetry;
 
 function parseRunSources(value: unknown): CronRunSource[] | undefined {
@@ -347,6 +349,10 @@ function parseAllRunLogEntries(raw: string, opts?: { jobId?: string }): CronRunL
       const sources = parseRunSources(obj.sources);
       if (sources) {
         entry.sources = sources;
+      }
+      const actions = parseRunSources(obj.actions);
+      if (actions) {
+        entry.actions = actions;
       }
       parsed.push(entry);
     } catch {

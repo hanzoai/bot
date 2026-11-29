@@ -90,6 +90,7 @@ import { normalizeToolName } from "../../tool-policy.js";
 import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import { DEFAULT_BOOTSTRAP_FILENAME } from "../../workspace.js";
 import { isRunnerAbortError } from "../abort.js";
+import { replaceAgentMessagesCompat } from "../agent-state-compat.js";
 import { appendCacheTtlTimestamp, isCacheTtlEligibleProvider } from "../cache-ttl.js";
 import type { CompactEmbeddedPiSessionParams } from "../compact.js";
 import { buildEmbeddedExtensionFactories } from "../extensions.js";
@@ -111,7 +112,6 @@ import { buildEmbeddedSandboxInfo } from "../sandbox-info.js";
 import { prewarmSessionFile, trackSessionManagerAccess } from "../session-manager-cache.js";
 import { prepareSessionManagerForRun } from "../session-manager-init.js";
 import { resolveEmbeddedRunSkillEntries } from "../skills-runtime.js";
-import { replaceAgentMessagesCompat } from "../agent-state-compat.js";
 import {
   applySystemPromptOverrideToSession,
   buildEmbeddedSystemPrompt,
@@ -129,6 +129,7 @@ import {
 } from "./compaction-timeout.js";
 import { pruneProcessedHistoryImages } from "./history-image-prune.js";
 import { detectAndLoadPromptImages } from "./images.js";
+import { applyLongTermMemoryGate } from "./long-term-memory-gate.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
 type PromptBuildHookRunner = {
@@ -879,7 +880,18 @@ export async function runEmbeddedAttempt(
             params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
           disableMessageTool: params.disableMessageTool,
         });
-    const tools = sanitizeToolsForGoogle({ tools: toolsRaw, provider: params.provider });
+    const memoryGate = applyLongTermMemoryGate({
+      tools: toolsRaw,
+      access: params.longTermMemoryAccess,
+      model: params.model,
+      workspaceDir: effectiveWorkspace,
+    });
+    if (memoryGate.withheld) {
+      log.info(
+        `embedded run: long-term memory withheld (access=${params.longTermMemoryAccess} endpoint=${params.model.baseUrl ?? "none"}); tools limited to ${memoryGate.tools.map((tool) => tool.name).join(",") || "none"}`,
+      );
+    }
+    const tools = sanitizeToolsForGoogle({ tools: memoryGate.tools, provider: params.provider });
     const allowedToolNames = collectAllowedToolNames({
       tools,
       clientTools: params.clientTools,
@@ -904,9 +916,7 @@ export async function runEmbeddedAttempt(
         if (!runtimeCapabilities) {
           runtimeCapabilities = [];
         }
-        if (
-          !runtimeCapabilities.some((cap) => String(cap).trim().toLowerCase() === "inlinebuttons")
-        ) {
+        if (!runtimeCapabilities.some((cap) => cap.trim().toLowerCase() === "inlinebuttons")) {
           runtimeCapabilities.push("inlineButtons");
         }
       }

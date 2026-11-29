@@ -8,6 +8,7 @@ import {
   createNoopLogger,
   installCronTestHooks,
 } from "./service.test-harness.js";
+import { CRON_BUDGET_TIMEOUT_GRACE_MS } from "./service/timer.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
 // A daily 07:00 New York briefing, exercised the way a laptop exercises it:
@@ -409,24 +410,48 @@ describe("durable briefing schedule", () => {
   });
 
   describe("budget", () => {
-    it("skips runs once the window's reported tokens reach the cap, and reopens after the window", async () => {
+    type IsolatedParams = Parameters<CronServiceDeps["runIsolatedAgentJob"]>[0];
+
+    /**
+     * What the real producer (runCronIsolatedAgentTurn) emits: onUsage with the
+     * runtime's accumulated input/output after each attempt, and a result whose
+     * `usage` is the session's context telemetry. Its `total_tokens` is the last
+     * call's context size and excludes output, so it is far below the spend.
+     */
+    const realisticRun = (opts?: { scale?: number }) => async (params: IsolatedParams) => {
+      const k = opts?.scale ?? 1;
+      params.onUsage?.({ input: 4_200 * k, output: 300 * k });
+      params.onUsage?.({ input: 9_500 * k, output: 700 * k });
+      return {
+        status: "ok" as const,
+        summary: "briefing",
+        usage: { input_tokens: 5_300 * k, output_tokens: 700 * k, total_tokens: 5_100 * k },
+      };
+    };
+
+    it("charges input plus output over every model call, not the context-size total", async () => {
       const store = await makeStorePath();
-      const h = createHarness({
-        storePath: store.storePath,
-        runIsolatedAgentJob: async () => ({
-          status: "ok" as const,
-          summary: "briefing",
-          usage: { input_tokens: 500, output_tokens: 300, total_tokens: 800 },
-        }),
-      });
+      const h = createHarness({ storePath: store.storePath, runIsolatedAgentJob: realisticRun() });
       await h.cron.start();
-      const job = await h.cron.add(briefingJob({ budget: { maxTokens: 1_000 } }));
+      const job = await h.cron.add(briefingJob({ budget: { maxTokens: 50_000 } }));
+
+      await h.cron.run(job.id, "force");
+
+      expect((await getJob(h.cron, job.id)).state.budgetTokensUsed).toBe(10_200);
+      h.cron.stop();
+    });
+
+    it("skips runs once the window's charge reaches the cap, and reopens after the window", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath, runIsolatedAgentJob: realisticRun() });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob({ budget: { maxTokens: 15_000 } }));
 
       await h.cron.run(job.id, "force");
       await h.cron.run(job.id, "force");
       expect(h.runIsolatedAgentJob).toHaveBeenCalledTimes(2);
       let state = (await getJob(h.cron, job.id)).state;
-      expect(state.budgetTokensUsed).toBe(1_600);
+      expect(state.budgetTokensUsed).toBe(20_400);
       expect(state.budgetWindowStartMs).toBe(at("2026-11-24T10:00:00.000Z"));
 
       // Over the cap: a forced run is refused too, because an agent can call cron.run.
@@ -435,7 +460,7 @@ describe("durable briefing schedule", () => {
       state = (await getJob(h.cron, job.id)).state;
       expect(state.lastStatus).toBe("skipped");
       expect(state.lastError).toBe(
-        "budget: 1600 of 1000 tokens used in this window; the next window opens at 2026-11-25T10:00:00.000Z",
+        "budget: 20400 of 15000 tokens used in this window; the next window opens at 2026-11-25T10:00:00.000Z",
       );
 
       vi.setSystemTime(new Date("2026-11-25T10:00:00.000Z"));
@@ -443,11 +468,139 @@ describe("durable briefing schedule", () => {
       expect(h.runIsolatedAgentJob).toHaveBeenCalledTimes(3);
       state = (await getJob(h.cron, job.id)).state;
       expect(state.budgetWindowStartMs).toBe(at("2026-11-25T10:00:00.000Z"));
-      expect(state.budgetTokensUsed).toBe(800);
+      expect(state.budgetTokensUsed).toBe(10_200);
       h.cron.stop();
     });
 
-    it("rejects a budget on a main-session job, which reports no usage", async () => {
+    it("charges what a timed-out run spent before it was aborted", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({
+        storePath: store.storePath,
+        runIsolatedAgentJob: async (params: IsolatedParams) => {
+          params.onUsage?.({ input: 60_000, output: 4_000 });
+          // Runs until aborted, then stops the way the runtime does.
+          await new Promise<void>((resolve) =>
+            params.abortSignal?.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          return { status: "error" as const, error: "aborted" };
+        },
+      });
+      await h.cron.start();
+      const job = await h.cron.add(
+        briefingJob({
+          budget: { maxTokens: 500_000 },
+          payload: { kind: "agentTurn", message: "brief", timeoutSeconds: 1 },
+        }),
+      );
+
+      const running = h.cron.run(job.id, "force");
+      // The timeout is armed once the run has started (after real file I/O).
+      await vi.waitFor(() => expect(h.runIsolatedAgentJob).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(1_000);
+      await running;
+
+      const state = (await getJob(h.cron, job.id)).state;
+      expect(state.lastStatus).toBe("error");
+      expect(state.lastError).toBe("cron: job execution timed out");
+      expect(state.budgetTokensUsed).toBe(64_000);
+      h.cron.stop();
+    });
+
+    it("charges what a run that never stops spent, after the grace period", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({
+        storePath: store.storePath,
+        runIsolatedAgentJob: async (params: IsolatedParams) => {
+          params.onUsage?.({ input: 60_000, output: 4_000 });
+          return await new Promise<never>(() => {});
+        },
+      });
+      await h.cron.start();
+      const job = await h.cron.add(
+        briefingJob({
+          budget: { maxTokens: 500_000 },
+          payload: { kind: "agentTurn", message: "brief", timeoutSeconds: 1 },
+        }),
+      );
+
+      const running = h.cron.run(job.id, "force");
+      await vi.waitFor(() => expect(h.runIsolatedAgentJob).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(1_000 + CRON_BUDGET_TIMEOUT_GRACE_MS);
+      await running;
+
+      const state = (await getJob(h.cron, job.id)).state;
+      expect(state.lastError).toBe("cron: job execution timed out");
+      expect(state.budgetTokensUsed).toBe(64_000);
+      h.cron.stop();
+    });
+
+    it("charges what a run spent before it threw", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({
+        storePath: store.storePath,
+        runIsolatedAgentJob: async (params: IsolatedParams) => {
+          params.onUsage?.({ input: 30_000, output: 2_000 });
+          throw new Error("upstream 503");
+        },
+      });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob({ budget: { maxTokens: 500_000 } }));
+
+      await h.cron.run(job.id, "force");
+
+      const state = (await getJob(h.cron, job.id)).state;
+      expect(state.lastStatus).toBe("error");
+      expect(state.budgetTokensUsed).toBe(32_000);
+      h.cron.stop();
+    });
+
+    it("charges the whole cap for a run whose usage was never observed, and says so (fail closed)", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({
+        storePath: store.storePath,
+        // Finishes "ok" but reports no usage at all.
+        runIsolatedAgentJob: async () => ({ status: "ok" as const, summary: "briefing" }),
+      });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob({ budget: { maxTokens: 50_000 } }));
+
+      await h.cron.run(job.id, "force");
+      let state = (await getJob(h.cron, job.id)).state;
+      expect(state.budgetTokensUsed).toBe(50_000);
+      expect(state.budgetUnmeteredAtMs).toBe(at("2026-11-24T10:00:00.000Z"));
+
+      await h.cron.run(job.id, "force");
+      expect(h.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+      state = (await getJob(h.cron, job.id)).state;
+      expect(state.lastError).toBe(
+        "budget: the run at 2026-11-24T10:00:00.000Z reported no usage, so the whole cap of 50000 tokens was charged for it; the next window opens at 2026-11-25T10:00:00.000Z",
+      );
+      h.cron.stop();
+    });
+
+    it("ignores a cron.update that tries to reset the budget counters (the reviewer's probe)", async () => {
+      const store = await makeStorePath();
+      const h = createHarness({ storePath: store.storePath, runIsolatedAgentJob: realisticRun() });
+      await h.cron.start();
+      const job = await h.cron.add(briefingJob({ budget: { maxTokens: 5_000 } }));
+
+      await h.cron.run(job.id, "force");
+      await h.cron.run(job.id, "force");
+      expect(h.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+
+      await h.cron.update(job.id, {
+        state: { budgetTokensUsed: 0, budgetWindowStartMs: 0 },
+      } as never);
+      await h.cron.run(job.id, "force");
+
+      expect(h.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+      const state = (await getJob(h.cron, job.id)).state;
+      expect(state.budgetTokensUsed).toBe(10_200);
+      expect(state.lastError).toMatch(/^budget: 10200 of 5000 tokens used/);
+      h.cron.stop();
+    });
+
+    it("rejects a budget on a main-session job, which is not metered", async () => {
       const store = await makeStorePath();
       const h = createHarness({ storePath: store.storePath });
       await h.cron.start();
@@ -465,15 +618,9 @@ describe("durable briefing schedule", () => {
       h.cron.stop();
     });
 
-    it("clears the cap and its window with a null patch", async () => {
+    it("clears the cap and its window with a null patch (the owner's path)", async () => {
       const store = await makeStorePath();
-      const h = createHarness({
-        storePath: store.storePath,
-        runIsolatedAgentJob: async () => ({
-          status: "ok" as const,
-          usage: { total_tokens: 5 },
-        }),
-      });
+      const h = createHarness({ storePath: store.storePath, runIsolatedAgentJob: realisticRun() });
       await h.cron.start();
       const job = await h.cron.add(briefingJob({ budget: { maxTokens: 1 } }));
       await h.cron.run(job.id, "force");
@@ -484,22 +631,26 @@ describe("durable briefing schedule", () => {
     });
   });
 
-  describe("sources", () => {
-    it("carries the run's tool calls on the finished event", async () => {
+  describe("sources and actions", () => {
+    it("carries the run's read-only tool calls as sources and the rest as actions", async () => {
       const store = await makeStorePath();
-      const sources = [
-        { tool: "read", detail: "~/.bot/workspace/MEMORY.md" },
-        { tool: "memory_search", detail: "open loops" },
-      ];
+      const sources = [{ tool: "read", detail: "memory/2026-11-24.md" }];
+      const actions = [{ tool: "write", detail: "notes/briefing.md" }];
       const h = createHarness({
         storePath: store.storePath,
-        runIsolatedAgentJob: async () => ({ status: "ok" as const, summary: "b", sources }),
+        runIsolatedAgentJob: async () => ({
+          status: "ok" as const,
+          summary: "b",
+          sources,
+          actions,
+        }),
       });
       await h.cron.start();
       const job = await h.cron.add(briefingJob());
       await h.cron.run(job.id, "force");
       const finished = h.events.find((evt) => evt.action === "finished");
       expect(finished?.sources).toEqual(sources);
+      expect(finished?.actions).toEqual(actions);
       h.cron.stop();
     });
   });

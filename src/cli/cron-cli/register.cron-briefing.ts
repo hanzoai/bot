@@ -65,18 +65,25 @@ export function registerCronBriefingCommand(cron: Command) {
     cron
       .command("briefing")
       .description(
-        "Create the morning-briefing starter: a daily isolated agent run that reads your workspace notes and memory, keeps its result on this device, and records what it read",
+        "Create the morning-briefing starter: a daily isolated agent run that reads your workspace notes, records what it read, and sends the result nowhere unless --announce. The model call goes to the agent's configured provider (or --model); MEMORY.md and memory search are only reachable when that endpoint is on this machine and the result is not sent",
       )
       .option("--at <HH:MM>", "Local time to run, 24-hour", "07:00")
       .option("--tz <iana>", "Timezone for --at (default: this machine's timezone)")
       .option("--weekdays", "Monday to Friday only", false)
       .option("--name <name>", "Job name", "Morning briefing")
       .option("--agent <id>", "Agent to run the briefing as")
-      .option("--model <model>", "Model override (provider/model or alias)")
+      .option(
+        "--model <model>",
+        "Model override (provider/model); a provider on this machine (e.g. ollama/<model>) is needed for MEMORY.md",
+      )
       .option("--max-late <duration>", "Skip a briefing that would start this late (default 3h)")
       .option("--max-tokens <n>", "Token cap per 24h (default 100000)")
       .option("--no-budget", "Create without a token cap")
-      .option("--announce", "Also send the briefing to a chat (reads less: no MEMORY.md)", false)
+      .option(
+        "--announce",
+        "Also send the briefing to a chat (then MEMORY.md and memory search are never reachable)",
+        false,
+      )
       .option(
         "--channel <channel>",
         `Delivery channel with --announce (${getCronChannelOptions()})`,

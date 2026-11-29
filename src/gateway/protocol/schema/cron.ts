@@ -1,4 +1,5 @@
 import { Type, type TSchema } from "@sinclair/typebox";
+import { CRON_SERVER_OWNED_STATE_KEYS } from "../../../cron/types.js";
 import { NonEmptyString } from "./primitives.js";
 
 function cronAgentTurnPayloadSchema(params: { message: TSchema }) {
@@ -12,6 +13,7 @@ function cronAgentTurnPayloadSchema(params: { message: TSchema }) {
       timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
       allowUnsafeExternalContent: Type.Optional(Type.Boolean()),
       lightContext: Type.Optional(Type.Boolean()),
+      memoryScope: Type.Optional(Type.Literal("local-only")),
       deliver: Type.Optional(Type.Boolean()),
       channel: Type.Optional(Type.String()),
       to: Type.Optional(Type.String()),
@@ -257,7 +259,13 @@ export const CronJobStateSchema = Type.Object(
     resumedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     budgetWindowStartMs: Type.Optional(Type.Integer({ minimum: 0 })),
     budgetTokensUsed: Type.Optional(Type.Integer({ minimum: 0 })),
+    budgetUnmeteredAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
   },
+  { additionalProperties: false },
+);
+
+const CronJobStatePatchSchema = Type.Partial(
+  Type.Omit(CronJobStateSchema, [...CRON_SERVER_OWNED_STATE_KEYS]),
   { additionalProperties: false },
 );
 
@@ -328,7 +336,7 @@ export const CronJobPatchSchema = Type.Object(
     failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
     catchUp: Type.Optional(Type.Union([CronCatchUpSchema, Type.Null()])),
     budget: Type.Optional(Type.Union([CronBudgetSchema, Type.Null()])),
-    state: Type.Optional(Type.Partial(CronJobStateSchema)),
+    state: Type.Optional(CronJobStatePatchSchema),
   },
   { additionalProperties: false },
 );
@@ -379,6 +387,7 @@ export const CronRunLogEntrySchema = Type.Object(
     durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
     nextRunAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     sources: Type.Optional(Type.Array(CronRunSourceSchema)),
+    actions: Type.Optional(Type.Array(CronRunSourceSchema)),
     model: Type.Optional(Type.String()),
     provider: Type.Optional(Type.String()),
     usage: Type.Optional(

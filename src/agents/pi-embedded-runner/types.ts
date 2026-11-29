@@ -1,8 +1,22 @@
 import type { SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { MessagingToolSend } from "../pi-embedded-messaging.js";
 
+/**
+ * Tokens summed over every model call the run made, in every attempt (tool
+ * loops, retries, compaction retries). Unlike `usage.input`, which is the
+ * last call's prompt size, this is what the run actually spent.
+ */
+export type EmbeddedRunUsageTotals = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+};
+
 export type EmbeddedPiAgentMeta = {
   sessionId: string;
+  /** Accumulated usage for the whole run; see {@link EmbeddedRunUsageTotals}. */
+  runUsage?: EmbeddedRunUsageTotals;
   provider: string;
   model: string;
   compactionCount?: number;

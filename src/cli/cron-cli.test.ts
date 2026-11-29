@@ -91,13 +91,13 @@ async function expectCronCommandExit(args: string[]): Promise<void> {
 async function runCronEditAndGetPatch(editArgs: string[]): Promise<CronUpdatePatch> {
   await runCronCommand(["cron", "edit", "job-1", ...editArgs]);
   const updateCall = callGatewayFromCli.mock.calls.find((call) => call[0] === "cron.update");
-  return (updateCall?.[2] ?? {}) as CronUpdatePatch;
+  return updateCall?.[2] ?? {};
 }
 
 async function runCronAddAndGetParams(addArgs: string[]): Promise<CronAddParams> {
   await runCronCommand(["cron", "add", ...addArgs]);
   const addCall = callGatewayFromCli.mock.calls.find((call) => call[0] === "cron.add");
-  return (addCall?.[2] ?? {}) as CronAddParams;
+  return addCall?.[2] ?? {};
 }
 
 async function runCronSimpleAndGetUpdatePatch(
@@ -105,9 +105,7 @@ async function runCronSimpleAndGetUpdatePatch(
 ): Promise<{ enabled?: boolean }> {
   await runCronCommand(["cron", command, "job-1"]);
   const updateCall = callGatewayFromCli.mock.calls.find((call) => call[0] === "cron.update");
-  return ((updateCall?.[2] as { patch?: { enabled?: boolean } } | undefined)?.patch ?? {}) as {
-    enabled?: boolean;
-  };
+  return (updateCall?.[2] as { patch?: { enabled?: boolean } } | undefined)?.patch ?? {};
 }
 
 function mockCronEditJobLookup(schedule: unknown): void {
@@ -128,6 +126,8 @@ function mockCronEditJobLookup(schedule: unknown): void {
   );
 }
 
+// Callers name the shape of the params they assert on; the type parameter is that name.
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters
 function getGatewayCallParams<T>(method: string): T {
   const call = callGatewayFromCli.mock.calls.find((entry) => entry[0] === method);
   return (call?.[2] ?? {}) as T;
@@ -713,5 +713,27 @@ describe("cron cli", () => {
     expect(patch?.patch?.failureAlert?.after).toBe(1);
     expect(patch?.patch?.failureAlert?.mode).toBe("webhook");
     expect(patch?.patch?.failureAlert?.accountId).toBe("bot-a");
+  });
+
+  it("sets and removes a job's token budget on cron edit (the owner's path)", async () => {
+    await runCronCommand([
+      "cron",
+      "edit",
+      "job-1",
+      "--max-tokens",
+      "25000",
+      "--budget-window",
+      "12h",
+    ]);
+    const set = getGatewayCallParams<{ patch?: { budget?: unknown } }>("cron.update");
+    expect(set?.patch?.budget).toEqual({ maxTokens: 25_000, windowMs: 43_200_000 });
+
+    await runCronCommand(["cron", "edit", "job-2", "--no-budget"]);
+    const removed = getGatewayCallParams<{ patch?: { budget?: unknown } }>("cron.update");
+    expect(removed?.patch?.budget).toBeNull();
+
+    await runCronCommand(["cron", "edit", "job-3", "--name", "x"]);
+    const untouched = getGatewayCallParams<{ patch?: Record<string, unknown> }>("cron.update");
+    expect(untouched?.patch && "budget" in untouched.patch).toBe(false);
   });
 });

@@ -406,65 +406,129 @@ Patch with `"catchUp": null` to return to the default.
 { "budget": { "maxTokens": 100000, "windowMs": 86400000 } }
 ```
 
-Before a run starts, the tokens the job's runs reported in the current window
-are compared with `maxTokens`. At or over the cap, the run is recorded as
-`skipped` with `budget: 104200 of 100000 tokens used in this window; the next
-window opens at …`. The window (default 24 hours, minimum 1 hour) starts at the
-first run after it last elapsed.
+A budget caps what an isolated agent job may spend per window (default 24 hours,
+minimum 1 hour; the window starts at the first run after the previous one elapsed).
 
-- The cap gates the **start** of a run. The run that crosses the cap finishes.
-- It applies to forced manual runs too, because an agent can call `cron.run` itself.
-- Only isolated `agentTurn` jobs report usage, so `budget` is rejected on main-session jobs.
-- It counts tokens, not money. Billing for paid models is unchanged and separate.
-- Patch with `"budget": null` to remove the cap and its counters.
+**What a run is charged.** The input plus output tokens of every model call the run
+made: every turn of a tool loop, every retry and compaction retry, and every
+fallback model tried, including one that failed. The figure comes from the agent
+runtime's own usage accumulator, which reports after each attempt, so a run that
+later throws or times out is still charged what it spent. Cache reads and writes
+are not counted. This is not the `usage.total_tokens` in the run log, which is the
+session's context size and excludes output.
 
-## Run sources
+**When a run may start.** Before a run starts, the window's charge is compared with
+`maxTokens`. At or over the cap the run is recorded as `skipped` with
+`budget: 104200 of 100000 tokens used in this window; the next window opens at …`.
+The cap gates the start of a run: the run that crosses it finishes. It applies to
+forced manual runs too, because an agent can call `cron.run`.
 
-Each finished isolated run's run-log entry carries `sources`: the tool calls the
-run made, in order, as the agent runtime recorded them (tool name plus its
-one-line description of the arguments, such as a file path or URL). They are
-measured from the tool calls, not taken from the model's text, so they say what
-a result was built from. Exact repeats are collapsed; at most 50 are kept.
-Runs on CLI-backed providers report no sources.
+**It fails closed.**
+
+- A run that was not skipped but reported no usage is charged the whole cap, and
+  the next refusal says so (`budget: the run at … reported no usage, so the whole
+cap of … tokens was charged for it`).
+- A budgeted run that times out is aborted, and the scheduler waits up to 15 seconds
+  for it to stop and report what it spent before recording the timeout.
+- A budgeted job refuses to run on a CLI-backed provider, which reports no usage:
+  the run is recorded as `skipped` with
+  `refused: provider "…" is CLI-backed; the job has a token budget …`.
+
+**Who can change it.** Only the owner, with `bot cron edit <id> --max-tokens <n>`,
+`--budget-window <duration>` or `--no-budget`, or the gateway `cron.update` RPC. The
+agent's `cron` tool refuses to change `budget`, `state` or `payload.memoryScope`.
+The counters (`budgetTokensUsed`, `budgetWindowStartMs`, `budgetUnmeteredAtMs`) and
+the scheduler's `lastSlotAtMs` and `resumedAtMs` are server-owned: `cron.update`
+rejects them in `patch.state`, and the service drops them if an in-process caller
+passes them.
+
+The cap is per job. An agent with the `cron` tool can still create new jobs, as it
+always could; creating a job is not limited by another job's budget.
+
+`budget` is rejected on main-session jobs, which are not metered. It counts tokens,
+not money; billing for paid models is unchanged and separate.
+
+## Sources and actions
+
+Each finished isolated run's run-log entry lists the tool calls the run made, as
+the agent runtime recorded them (tool name plus its one-line description of the
+arguments). They are measured from the tool calls, not taken from the model's
+text, and they include every attempt of the run, retries too.
+
+- `sources`: calls to read-only tools (`read`, `ls`, `find`, `grep`, `glob`,
+  `memory_search`, `memory_get`, `web_search`, `web_fetch`, `sessions_list`,
+  `sessions_history`, `session_status`, `agents_list`, `image`, `pdf`). What the
+  result was built from.
+- `actions`: every other call (`exec`, `write`, `edit`, `message`, `browser`,
+  `cron`, any plugin tool). An unknown tool is an action, never a source.
+
+Exact repeats are collapsed; at most 50 of each are kept. Runs on CLI-backed
+providers report neither.
+
+An illustrative entry (not captured output):
 
 ```json
 {
   "status": "ok",
   "summary": "…",
-  "sources": [
-    { "tool": "read", "detail": "~/.bot/workspace/memory/2026-11-24.md" },
-    { "tool": "memory_search", "detail": "open loops" }
-  ]
+  "sources": [{ "tool": "read", "detail": "~/.bot/workspace/memory/2026-11-24.md" }],
+  "actions": [{ "tool": "write", "detail": "notes/briefing.md" }]
 }
 ```
+
+## Long-term memory scope
+
+```json
+{ "payload": { "kind": "agentTurn", "message": "…", "memoryScope": "local-only" } }
+```
+
+With `memoryScope: "local-only"` the run may reach long-term memory (`MEMORY.md`,
+and `memory_search` / `memory_get`, whose index includes it) only when **both**
+hold:
+
+- the result is not delivered anywhere (`delivery.mode: "none"`), and
+- the model endpoint the run calls is on this machine (a loopback base URL, such as
+  Ollama on `127.0.0.1:11434`). This is decided per attempt, so a fallback to a
+  remote provider loses access.
+
+Otherwise the agent runtime gives the run exactly one tool: `read`, confined to the
+workspace and refusing `MEMORY.md` / `memory.md` by file identity (a symlink or
+hard link to it is refused too). It is an allowlist, because `exec`, `grep`,
+session history and plugin tools are all other ways to the same bytes. Isolated
+cron sessions already leave `MEMORY.md` out of their bootstrap context. A
+CLI-backed provider runs its own tools, so a `local-only` job refuses it.
 
 ## Morning briefing starter
 
 ```bash
-bot cron briefing --at 07:00 --tz America/New_York
+bot cron briefing --at 07:00 --tz America/New_York --model ollama/llama3.2
 ```
 
 Creates an ordinary isolated cron job (it is not a second scheduler) that:
 
 - runs at the given local time, daily or `--weekdays`, with `staggerMs: 0`;
-- reads the workspace's daily notes, `USER.md`, `HEARTBEAT.md`, `MEMORY.md`
-  and memory search, plus any email or calendar tool the agent already has.
-  **No account is required**; without one, those sections are skipped and the
-  briefing says so;
-- keeps its result on the device (`delivery.mode: "none"`): it is in the run
-  log and the job's session, and nothing is sent anywhere;
+- reads the workspace's daily notes, `USER.md` and `HEARTBEAT.md`, plus any email
+  or calendar tool the agent already has. **No account is required**; without
+  one, those sections are skipped and the briefing says so;
+- carries `memoryScope: "local-only"`, so `MEMORY.md` and memory search are used
+  only when the model is on this machine and the result is not sent;
+- sends the result nowhere (`delivery.mode: "none"`). It is in the run log and the
+  job's session;
 - skips a briefing that would start more than 3 hours late (`--max-late`);
 - is capped at 100,000 tokens per 24 hours (`--max-tokens`, or `--no-budget`).
 
-`--announce --channel <channel> --to <dest>` also sends it to a chat. A
-briefing that leaves the device does **not** read `MEMORY.md`, which the
-workspace template keeps out of shared contexts.
+**Where the model call goes.** To the agent's configured provider, or to `--model`.
+The starter does not choose one. With the default provider (`hanzo`, a remote API)
+the notes it reads are sent to that API, and long-term memory is withheld. For the
+briefing to run on this machine, pass a local provider such as
+`--model ollama/<model>`.
 
-The briefing's instructions tell the agent not to send, post or edit anything
-outside the workspace. That is an instruction, not an enforcement: tool calls
-that run commands still go through [exec approvals](/tools/exec-approvals), but
-messaging tools have no approval gate today. Restrict an agent's tools in its
-config if it must not be able to send.
+`--announce --channel <channel> --to <dest>` also sends it to a chat; long-term
+memory is then never reachable.
+
+An isolated run whose delivery is `none` or `announce` has no `message` tool, so it
+cannot send on its own (a `webhook` job keeps it). Commands still go through
+[exec approvals](/tools/exec-approvals).
 
 ## Retry policy
 

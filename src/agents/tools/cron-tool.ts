@@ -12,6 +12,31 @@ import { type AnyAgentTool, jsonResult, readStringParam } from "./common.js";
 import { callGatewayTool, readGatewayCallOptions, type GatewayCallOptions } from "./gateway.js";
 import { resolveInternalSessionKey, resolveMainSessionAlias } from "./sessions-helpers.js";
 
+/**
+ * Patch fields an agent may not change through this tool. A job's token
+ * budget and its memory scope are limits the owner sets on what runs may
+ * spend and see; if the agent being limited could lift them they would not be
+ * limits. `state` is scheduler bookkeeping, the budget counters among it.
+ */
+export function findOwnerOnlyCronPatchFields(patch: unknown): string[] {
+  if (!patch || typeof patch !== "object") {
+    return [];
+  }
+  const record = patch as Record<string, unknown>;
+  const fields: string[] = [];
+  if ("budget" in record) {
+    fields.push("budget");
+  }
+  if ("state" in record) {
+    fields.push("state");
+  }
+  const payload = record.payload;
+  if (payload && typeof payload === "object" && "memoryScope" in payload) {
+    fields.push("payload.memoryScope");
+  }
+  return fields;
+}
+
 // NOTE: We use Type.Object({}, { additionalProperties: true }) for job/patch
 // instead of CronAddParamsSchema/CronJobPatchSchema because the gateway schemas
 // contain nested unions. Tool schemas need to stay provider-friendly, so we
@@ -197,7 +222,7 @@ function inferDeliveryFromSessionKey(agentSessionKey?: string): CronDelivery | n
 
   let channel: CronMessageChannel | undefined;
   if (markerIndex >= 1) {
-    channel = parts[0]?.trim().toLowerCase() as CronMessageChannel;
+    channel = parts[0]?.trim().toLowerCase();
   }
 
   const delivery: CronDelivery = { mode: "announce", to: peerId };
@@ -300,7 +325,7 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
             !params.job ||
             (typeof params.job === "object" &&
               params.job !== null &&
-              Object.keys(params.job as Record<string, unknown>).length === 0)
+              Object.keys(params.job).length === 0)
           ) {
             const JOB_KEYS: ReadonlySet<string> = new Set([
               "name",
@@ -444,7 +469,7 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
             !params.patch ||
             (typeof params.patch === "object" &&
               params.patch !== null &&
-              Object.keys(params.patch as Record<string, unknown>).length === 0)
+              Object.keys(params.patch).length === 0)
           ) {
             const PATCH_KEYS: ReadonlySet<string> = new Set([
               "name",
@@ -478,6 +503,12 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
             throw new Error("patch required");
           }
           const patch = normalizeCronJobPatch(params.patch) ?? params.patch;
+          const ownerOnly = findOwnerOnlyCronPatchFields(patch);
+          if (ownerOnly.length > 0) {
+            throw new Error(
+              `${ownerOnly.join(", ")} can only be changed by the owner (bot cron edit, or the gateway cron.update RPC), not by an agent tool call`,
+            );
+          }
           return jsonResult(
             await callGateway("cron.update", gatewayOpts, {
               id,

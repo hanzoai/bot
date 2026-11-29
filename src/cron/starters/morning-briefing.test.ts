@@ -20,7 +20,7 @@ const { makeStorePath } = createCronStoreHarness({ prefix: "bot-cron-starter-" }
 installCronTestHooks({ logger: noopLogger, baseTimeIso: "2026-11-24T10:00:00.000Z" });
 
 describe("morning briefing starter", () => {
-  it("builds a local-only, capped, timezone-pinned isolated job", () => {
+  it("builds an undelivered, capped, memory-scoped, timezone-pinned isolated job", () => {
     const job = buildMorningBriefingJob({ time: "07:00", tz: "America/New_York" });
     expect(job.schedule).toEqual({
       kind: "cron",
@@ -35,6 +35,20 @@ describe("morning briefing starter", () => {
       maxLateMs: MORNING_BRIEFING_DEFAULT_MAX_LATE_MS,
     });
     expect(job.budget).toEqual({ maxTokens: MORNING_BRIEFING_DEFAULT_MAX_TOKENS });
+    // The privacy rule is a payload field the agent runtime enforces, not prompt text.
+    expect(job.payload).toMatchObject({ kind: "agentTurn", memoryScope: "local-only" });
+  });
+
+  it("is memory-scoped when announced too, so delivery always withholds MEMORY.md", () => {
+    const announced = buildMorningBriefingJob({
+      time: "07:00",
+      tz: "UTC",
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    });
+    expect(announced.payload).toMatchObject({ memoryScope: "local-only" });
+    expect(announced.payload.kind === "agentTurn" && announced.payload.message).not.toContain(
+      "MEMORY.md",
+    );
   });
 
   it("runs on weekdays only when asked", () => {
@@ -50,24 +64,19 @@ describe("morning briefing starter", () => {
     );
   });
 
-  it("reads MEMORY.md only when the briefing stays on this device", () => {
-    expect(buildMorningBriefingMessage({ local: true })).toContain("`MEMORY.md`");
-    const shared = buildMorningBriefingMessage({ local: false });
-    expect(shared).not.toContain("`MEMORY.md`");
-    expect(shared).toContain("Do not quote MEMORY.md");
-    const announced = buildMorningBriefingJob({
-      time: "07:00",
-      tz: "UTC",
-      delivery: { mode: "announce", channel: "telegram", to: "123" },
-    });
-    expect(announced.payload.kind === "agentTurn" && announced.payload.message).not.toContain(
-      "`MEMORY.md`",
+  it("makes no claim that the run stays on this device", () => {
+    for (const delivered of [true, false]) {
+      const message = buildMorningBriefingMessage({ delivered });
+      expect(message).not.toMatch(/stays on this device/i);
+    }
+    expect(buildMorningBriefingMessage({ delivered: false })).toContain(
+      "only available when this run's model is on this machine",
     );
   });
 
   it("forbids invented content and external writes in its instructions", () => {
-    const message = buildMorningBriefingMessage({ local: true });
-    expect(message).toContain("Never fill a gap with");
+    const message = buildMorningBriefingMessage({ delivered: false });
+    expect(message).toContain("Never fill a");
     expect(message).toContain("Do not send, post, reply, schedule or edit anything outside");
   });
 

@@ -10,7 +10,9 @@ import {
   CRON_MIN_MAX_LATE_MS,
   CRON_MAX_RUN_SOURCES,
   CRON_MAX_RUN_SOURCE_DETAIL_CHARS,
-  buildCronRunSources,
+  buildCronRunToolCalls,
+  meterRunTokens,
+  recordBudgetUsage,
   parseCronBudget,
   parseCronCatchUp,
   resolveRunSkipReason,
@@ -98,23 +100,32 @@ describe("resolveRunSkipReason", () => {
   });
 });
 
-describe("buildCronRunSources", () => {
-  it("keeps order, drops exact repeats and empty tool names", () => {
+describe("buildCronRunToolCalls", () => {
+  it("keeps order, drops exact repeats and empty tool names, and splits reads from actions", () => {
     expect(
-      buildCronRunSources([
+      buildCronRunToolCalls([
         { toolName: "read", meta: "a.md" },
         { toolName: " ", meta: "ignored" },
         { toolName: "web_fetch", meta: "https://example.com/" },
+        { toolName: "write", meta: "out.md" },
         { toolName: "read", meta: "a.md" },
-        { toolName: "read", meta: "b.md" },
+        { toolName: "message", meta: "telegram 123" },
         { toolName: "memory_search" },
+        { toolName: "some_plugin_tool", meta: "x" },
       ]),
-    ).toEqual([
-      { tool: "read", detail: "a.md" },
-      { tool: "web_fetch", detail: "https://example.com/" },
-      { tool: "read", detail: "b.md" },
-      { tool: "memory_search" },
-    ]);
+    ).toEqual({
+      sources: [
+        { tool: "read", detail: "a.md" },
+        { tool: "web_fetch", detail: "https://example.com/" },
+        { tool: "memory_search" },
+      ],
+      // Writes, sends and unknown tools are actions, never sources.
+      actions: [
+        { tool: "write", detail: "out.md" },
+        { tool: "message", detail: "telegram 123" },
+        { tool: "some_plugin_tool", detail: "x" },
+      ],
+    });
   });
 
   it("bounds the number of sources and the length of each detail", () => {
@@ -122,14 +133,56 @@ describe("buildCronRunSources", () => {
       toolName: "read",
       meta: `${i}-${"x".repeat(CRON_MAX_RUN_SOURCE_DETAIL_CHARS + 50)}`,
     }));
-    const sources = buildCronRunSources(many) ?? [];
+    const { sources = [] } = buildCronRunToolCalls(many);
     expect(sources).toHaveLength(CRON_MAX_RUN_SOURCES);
     expect(sources[0]?.detail).toHaveLength(CRON_MAX_RUN_SOURCE_DETAIL_CHARS);
   });
 
-  it("returns undefined when nothing was called", () => {
-    expect(buildCronRunSources(undefined)).toBeUndefined();
-    expect(buildCronRunSources([])).toBeUndefined();
+  it("returns neither when nothing was called", () => {
+    expect(buildCronRunToolCalls(undefined)).toEqual({});
+    expect(buildCronRunToolCalls([])).toEqual({});
+  });
+});
+
+describe("recordBudgetUsage", () => {
+  const budgeted = () => job({ budget: { maxTokens: 1_000 } });
+
+  it("adds a run's metered tokens to the window", () => {
+    const j = budgeted();
+    expect(recordBudgetUsage(j, { startedAt: 10, status: "ok", meteredTokens: 300 })).toEqual({
+      unmetered: false,
+    });
+    recordBudgetUsage(j, { startedAt: 20, status: "error", meteredTokens: 200 });
+    expect(j.state).toMatchObject({ budgetWindowStartMs: 10, budgetTokensUsed: 500 });
+  });
+
+  it("charges the whole cap for a run with no observed spend (fail closed)", () => {
+    for (const meteredTokens of [undefined, 0]) {
+      const j = budgeted();
+      expect(recordBudgetUsage(j, { startedAt: 10, status: "ok", meteredTokens })).toEqual({
+        unmetered: true,
+      });
+      expect(j.state).toMatchObject({ budgetTokensUsed: 1_000, budgetUnmeteredAtMs: 10 });
+    }
+  });
+
+  it("does not charge a skipped run, which never called a model", () => {
+    const j = budgeted();
+    recordBudgetUsage(j, { startedAt: 10, status: "skipped" });
+    expect(j.state.budgetTokensUsed).toBeUndefined();
+  });
+
+  it("does nothing without a budget", () => {
+    const j = job();
+    recordBudgetUsage(j, { startedAt: 10, status: "ok" });
+    expect(j.state.budgetTokensUsed).toBeUndefined();
+  });
+});
+
+describe("meterRunTokens", () => {
+  it("counts input plus output and ignores cache fields", () => {
+    expect(meterRunTokens({ input: 49_000, output: 4_500 })).toBe(53_500);
+    expect(meterRunTokens(undefined)).toBe(0);
   });
 });
 
@@ -159,6 +212,22 @@ describe("gateway schema for catchUp and budget", () => {
       }),
     ).toBe(false);
   });
+
+  it("rejects every server-owned state field in cron.update (the reviewer's probe)", () => {
+    for (const key of [
+      "budgetTokensUsed",
+      "budgetWindowStartMs",
+      "budgetUnmeteredAtMs",
+      "lastSlotAtMs",
+      "resumedAtMs",
+    ]) {
+      expect(validateCronUpdateParams({ id: "j", patch: { state: { [key]: 0 } } }), key).toBe(
+        false,
+      );
+    }
+    // Ordinary state edits still validate.
+    expect(validateCronUpdateParams({ id: "j", patch: { state: { lastError: "x" } } })).toBe(true);
+  });
 });
 
 describe("run log sources", () => {
@@ -173,9 +242,11 @@ describe("run log sources", () => {
         status: "ok",
         summary: "briefing",
         sources: [{ tool: "read", detail: "MEMORY.md" }, { tool: "memory_search" }],
+        actions: [{ tool: "write", detail: "out.md" }],
       });
       const entries = await readCronRunLogEntries(logPath, { jobId: "j" });
       expect(entries).toHaveLength(1);
+      expect(entries[0]?.actions).toEqual([{ tool: "write", detail: "out.md" }]);
       expect(entries[0]?.sources).toEqual([
         { tool: "read", detail: "MEMORY.md" },
         { tool: "memory_search" },

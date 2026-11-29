@@ -23,6 +23,7 @@ import {
   resolveHooksGmailModel,
   resolveThinkingDefault,
 } from "../../agents/model-selection.js";
+import type { LongTermMemoryAccess } from "../../agents/pi-embedded-runner/run/long-term-memory-gate.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import {
   countActiveDescendantRuns,
@@ -54,7 +55,7 @@ import {
   isExternalHookSession,
 } from "../../security/external-content.js";
 import { resolveCronDeliveryPlan } from "../delivery.js";
-import { buildCronRunSources } from "../run-policy.js";
+import { buildCronRunToolCalls } from "../run-policy.js";
 import type { CronJob, CronRunOutcome, CronRunSource, CronRunTelemetry } from "../types.js";
 import {
   dispatchCronDelivery,
@@ -95,6 +96,40 @@ export type RunCronAgentTurnResult = {
 } & CronRunOutcome &
   CronRunTelemetry;
 
+/**
+ * Why a job cannot run on a CLI-backed provider, or undefined when it can.
+ * Returned as a function of the provider id so the message names it.
+ */
+export function resolveCliProviderRefusal(
+  job: CronJob,
+): ((provider: string) => string) | undefined {
+  const reasons: string[] = [];
+  if (job.budget) {
+    reasons.push("the job has a token budget and a CLI-backed provider reports no usage");
+  }
+  if (job.payload.kind === "agentTurn" && job.payload.memoryScope === "local-only") {
+    reasons.push(
+      'the job has memoryScope "local-only" and a CLI-backed provider runs its own tools, which cannot be restricted',
+    );
+  }
+  if (reasons.length === 0) {
+    return undefined;
+  }
+  return (provider) => `refused: provider "${provider}" is CLI-backed; ${reasons.join("; ")}`;
+}
+
+/** Map a job's memory scope and delivery to the agent runtime's memory gate. */
+export function resolveCronLongTermMemoryAccess(params: {
+  memoryScope?: string;
+  deliveryMode: string;
+}): LongTermMemoryAccess | undefined {
+  if (params.memoryScope !== "local-only") {
+    return undefined;
+  }
+  // Delivered anywhere: the result leaves the device, so memory never enters it.
+  return params.deliveryMode === "none" ? "local-model-only" : "none";
+}
+
 export async function runCronIsolatedAgentTurn(params: {
   cfg: BotConfig;
   deps: CliDeps;
@@ -105,6 +140,11 @@ export async function runCronIsolatedAgentTurn(params: {
   sessionKey: string;
   agentId?: string;
   lane?: string;
+  /**
+   * Called with the run's accumulated input/output tokens across every model
+   * call of every model tried (fallbacks included), each time it grows.
+   */
+  onUsage?: (usage: { input: number; output: number }) => void;
 }): Promise<RunCronAgentTurnResult> {
   const abortSignal = params.abortSignal ?? params.signal;
   const isAborted = () => abortSignal?.aborted === true;
@@ -270,12 +310,12 @@ export async function runCronIsolatedAgentTurn(params: {
     });
   };
   // Tool calls the agent runtime recorded for the run, once it has run.
-  let runSources: CronRunSource[] | undefined;
+  let runToolCalls: { sources?: CronRunSource[]; actions?: CronRunSource[] } = {};
   const withRunSession = (
     result: Omit<RunCronAgentTurnResult, "sessionId" | "sessionKey">,
   ): RunCronAgentTurnResult => ({
     ...result,
-    ...(runSources ? { sources: runSources } : {}),
+    ...runToolCalls,
     sessionId: runSessionId,
     sessionKey: runSessionKey,
   });
@@ -439,6 +479,31 @@ export async function runCronIsolatedAgentTurn(params: {
   });
   const authProfileIdSource = cronSession.sessionEntry.authProfileOverrideSource;
 
+  // Refuse before any model call what cannot be enforced: a CLI-backed
+  // provider reports no token usage (so a budget could not be metered) and
+  // runs its own tools (so long-term memory could not be withheld).
+  const cliRefusal = resolveCliProviderRefusal(params.job);
+  if (cliRefusal && isCliProvider(provider, cfgWithAgentDefaults)) {
+    logWarn(`[cron:${params.job.id}] ${cliRefusal(provider)}`);
+    return withRunSession({ status: "skipped", error: cliRefusal(provider) });
+  }
+  const longTermMemoryAccess = resolveCronLongTermMemoryAccess({
+    memoryScope: agentPayload?.memoryScope,
+    deliveryMode: deliveryPlan.mode,
+  });
+  // Usage per model invocation (each fallback candidate, each prompt retry);
+  // the run's spend is their sum.
+  const invocationUsage: Array<{ input: number; output: number }> = [];
+  const reportUsage = () => {
+    let input = 0;
+    let output = 0;
+    for (const entry of invocationUsage) {
+      input += entry.input;
+      output += entry.output;
+    }
+    params.onUsage?.({ input, output });
+  };
+
   let runResult: Awaited<ReturnType<typeof runEmbeddedPiAgent>> | undefined;
   let fallbackProvider = provider;
   let fallbackModel = model;
@@ -479,6 +544,9 @@ export async function runCronIsolatedAgentTurn(params: {
           const bootstrapPromptWarningSignature =
             bootstrapPromptWarningSignaturesSeen[bootstrapPromptWarningSignaturesSeen.length - 1];
           if (isCliProvider(providerOverride, cfgWithAgentDefaults)) {
+            if (cliRefusal) {
+              throw new Error(cliRefusal(providerOverride));
+            }
             // Fresh isolated cron sessions must not reuse a stored CLI session ID.
             // Passing an existing ID activates the resume watchdog profile
             // (noOutputTimeoutRatio 0.3, maxMs 180 s) instead of the fresh profile
@@ -509,11 +577,17 @@ export async function runCronIsolatedAgentTurn(params: {
             );
             return result;
           }
+          const usageSlot = invocationUsage.push({ input: 0, output: 0 }) - 1;
           const result = await runEmbeddedPiAgent({
             sessionId: cronSession.sessionEntry.sessionId,
             sessionKey: agentSessionKey,
             agentId,
             trigger: "cron",
+            longTermMemoryAccess,
+            onUsage: (usage) => {
+              invocationUsage[usageSlot] = { input: usage.input, output: usage.output };
+              reportUsage();
+            },
             messageChannel,
             agentAccountId: resolvedDelivery.accountId,
             sessionFile,
@@ -611,7 +685,7 @@ export async function runCronIsolatedAgentTurn(params: {
     return withRunSession({ status: "error", error: "cron isolated run returned no result" });
   }
   const finalRunResult = runResult;
-  runSources = buildCronRunSources(finalRunResult.toolMetas);
+  runToolCalls = buildCronRunToolCalls(finalRunResult.toolMetas);
   const payloads = finalRunResult.payloads ?? [];
 
   // Update token+model fields in the session store.

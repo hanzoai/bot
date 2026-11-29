@@ -12,6 +12,7 @@ import {
   resolveCronStaggerMs,
   resolveDefaultCronStaggerMs,
 } from "../stagger.js";
+import { CRON_SERVER_OWNED_STATE_KEYS } from "../types.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -652,7 +653,14 @@ export function applyJobPatch(
     job.delivery = undefined;
   }
   if (patch.state) {
-    job.state = { ...job.state, ...patch.state };
+    // The gateway schema already rejects these; dropping them here as well
+    // keeps every in-process caller from writing the budget counters, the
+    // dedup slot or the pause floor.
+    const writable: Record<string, unknown> = { ...patch.state };
+    for (const key of CRON_SERVER_OWNED_STATE_KEYS) {
+      delete writable[key];
+    }
+    job.state = { ...job.state, ...writable };
   }
   if ("agentId" in patch) {
     job.agentId = normalizeOptionalAgentId((patch as { agentId?: unknown }).agentId);

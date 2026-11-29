@@ -4,7 +4,7 @@ import type { HeartbeatRunResult } from "../../infra/heartbeat-wake.js";
 import { DEFAULT_AGENT_ID } from "../../routing/session-key.js";
 import { resolveCronDeliveryPlan } from "../delivery.js";
 import { shouldEnqueueCronMainSummary } from "../heartbeat-policy.js";
-import { recordBudgetUsage, resolveRunSkipReason } from "../run-policy.js";
+import { meterRunTokens, recordBudgetUsage, resolveRunSkipReason } from "../run-policy.js";
 import { sweepCronRunSessions } from "../session-reaper.js";
 import type {
   CronDeliveryStatus,
@@ -13,7 +13,6 @@ import type {
   CronRunOutcome,
   CronRunStatus,
   CronRunTelemetry,
-  CronUsageSummary,
 } from "../types.js";
 import {
   computeJobPreviousRunAtMs,
@@ -52,20 +51,37 @@ type TimedCronRunOutcome = CronRunOutcome &
     endedAt: number;
     /** The scheduled slot this run answered; absent for a forced manual run. */
     slotAtMs?: number;
+    meteredTokens?: number;
   };
 
 type CoreRunOutcome = Awaited<ReturnType<typeof executeJobCore>>;
 
 /**
+ * What a run has been observed to spend so far. The agent runtime reports its
+ * accumulated usage after every attempt, so this holds the spend of a run that
+ * later throws or times out, whose result never arrives.
+ */
+export type CronRunMeter = { tokens?: number };
+
+/**
+ * After a budgeted run times out it is aborted; this is how long the
+ * scheduler waits for it to stop and report the usage it spent before the
+ * timeout is recorded. Unbudgeted jobs do not wait.
+ */
+export const CRON_BUDGET_TIMEOUT_GRACE_MS = 15_000;
+
+/**
  * Run a job unless its catch-up policy or budget says the run may not start;
  * then the run is recorded as skipped with the reason, so it still reaches
- * the run log instead of silently not happening.
+ * the run log instead of silently not happening. A budgeted run's observed
+ * spend is returned as `meteredTokens`, including when the run errored or
+ * timed out.
  */
 export async function executeGatedJobCore(
   state: CronServiceState,
   job: CronJob,
   opts: { slotAtMs?: number },
-): Promise<CoreRunOutcome> {
+): Promise<CoreRunOutcome & { meteredTokens?: number }> {
   const skipReason = resolveRunSkipReason({
     job,
     nowMs: state.deps.nowMs(),
@@ -78,33 +94,68 @@ export async function executeGatedJobCore(
     );
     return { status: "skipped", error: skipReason };
   }
-  return await executeJobCoreWithTimeout(state, job);
+  const meter: CronRunMeter = {};
+  try {
+    const result = await executeJobCoreWithTimeout(state, job, meter);
+    return { ...result, meteredTokens: meter.tokens };
+  } catch (err) {
+    if (!job.budget) {
+      throw err;
+    }
+    // A budgeted run that threw still spent what the meter saw; keep it.
+    const error = isAbortError(err) ? timeoutErrorMessage() : String(err);
+    state.deps.log.warn(
+      { jobId: job.id, jobName: job.name, meteredTokens: meter.tokens ?? null },
+      `cron: job failed: ${error}`,
+    );
+    return { status: "error", error, meteredTokens: meter.tokens };
+  }
 }
 
 export async function executeJobCoreWithTimeout(
   state: CronServiceState,
   job: CronJob,
+  meter?: CronRunMeter,
 ): Promise<Awaited<ReturnType<typeof executeJobCore>>> {
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
   if (typeof jobTimeoutMs !== "number") {
-    return await executeJobCore(state, job);
+    return await executeJobCore(state, job, undefined, meter);
   }
 
   const runAbortController = new AbortController();
   let timeoutId: NodeJS.Timeout | undefined;
+  let graceId: NodeJS.Timeout | undefined;
+  const corePromise = executeJobCore(state, job, runAbortController.signal, meter);
   try {
     return await Promise.race([
-      executeJobCore(state, job, runAbortController.signal),
+      corePromise,
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
           runAbortController.abort(timeoutErrorMessage());
-          reject(new Error(timeoutErrorMessage()));
+          if (!job.budget) {
+            reject(new Error(timeoutErrorMessage()));
+            return;
+          }
+          // Give the aborted run a bounded chance to stop and report what it
+          // spent, so a runaway run is charged instead of counted as zero.
+          void Promise.race([
+            corePromise.then(
+              () => undefined,
+              () => undefined,
+            ),
+            new Promise<void>((resolve) => {
+              graceId = setTimeout(resolve, CRON_BUDGET_TIMEOUT_GRACE_MS);
+            }),
+          ]).finally(() => reject(new Error(timeoutErrorMessage())));
         }, jobTimeoutMs);
       }),
     ]);
   } finally {
     if (timeoutId) {
       clearTimeout(timeoutId);
+    }
+    if (graceId) {
+      clearTimeout(graceId);
     }
   }
 }
@@ -319,7 +370,8 @@ export function applyJobResult(
     endedAt: number;
     /** The scheduled slot this run answered; absent for a forced manual run. */
     slotAtMs?: number;
-    usage?: CronUsageSummary;
+    /** Tokens the run was observed to spend (budgeted jobs). */
+    meteredTokens?: number;
   },
   opts?: {
     // Preserve recurring "every" anchors for manual force runs.
@@ -334,7 +386,17 @@ export function applyJobResult(
   if (slotAtMs !== undefined) {
     job.state.lastSlotAtMs = Math.max(job.state.lastSlotAtMs ?? slotAtMs, slotAtMs);
   }
-  recordBudgetUsage(job, { startedAt: result.startedAt, usage: result.usage });
+  const charge = recordBudgetUsage(job, {
+    startedAt: result.startedAt,
+    status: result.status,
+    meteredTokens: result.meteredTokens,
+  });
+  if (charge.unmetered) {
+    state.deps.log.warn(
+      { jobId: job.id, jobName: job.name, maxTokens: job.budget?.maxTokens },
+      "cron: run reported no token usage; charging the whole budget (fail closed)",
+    );
+  }
   // The next slot is computed from whichever is later: the run's end or the
   // slot it answered. If the wall clock stepped backwards during the run
   // (NTP correcting a laptop's clock on wake), endedAt is before the slot and
@@ -523,7 +585,7 @@ function applyOutcomeToStoredJob(state: CronServiceState, result: TimedCronRunOu
     startedAt: result.startedAt,
     endedAt: result.endedAt,
     slotAtMs: result.slotAtMs,
-    usage: result.usage,
+    meteredTokens: result.meteredTokens,
   });
 
   emitJobFinished(state, job, result, result.startedAt);
@@ -861,12 +923,11 @@ function resolveRunnableSlot(params: {
     // Only replay a "missed slot" when there is concrete run history.
     return null;
   }
-  // A slot is only missed if nothing answered it: not a run that started
-  // after it, not a recorded run or skip for that slot, and not a pause. A
-  // slot that fell while the job was disabled was declined, not missed.
+  // A slot is only missed if nothing answered it: not a run (or recorded
+  // skip) that started after it, and not a pause. A slot that fell while the
+  // job was disabled was declined, not missed.
   const answeredThroughMs = Math.max(
     lastRunAtMs,
-    job.state.lastSlotAtMs ?? Number.NEGATIVE_INFINITY,
     job.state.resumedAtMs ?? Number.NEGATIVE_INFINITY,
   );
   return previousRunAtMs > answeredThroughMs ? previousRunAtMs : null;
@@ -968,12 +1029,14 @@ export async function runMissedJobs(
         sessionId: result.sessionId,
         sessionKey: result.sessionKey,
         sources: result.sources,
+        actions: result.actions,
         model: result.model,
         provider: result.provider,
         usage: result.usage,
         startedAt,
         endedAt: state.deps.nowMs(),
         slotAtMs: candidate.slotAtMs,
+        meteredTokens: result.meteredTokens,
       });
     } catch (err) {
       outcomes.push({
@@ -1020,6 +1083,7 @@ export async function executeJobCore(
   state: CronServiceState,
   job: CronJob,
   abortSignal?: AbortSignal,
+  meter?: CronRunMeter,
 ): Promise<
   CronRunOutcome & CronRunTelemetry & { delivered?: boolean; deliveryAttempted?: boolean }
 > {
@@ -1148,6 +1212,13 @@ export async function executeJobCore(
     job,
     message: job.payload.message,
     abortSignal,
+    ...(meter
+      ? {
+          onUsage: (usage: { input: number; output: number }) => {
+            meter.tokens = meterRunTokens(usage);
+          },
+        }
+      : {}),
   });
 
   if (abortSignal?.aborted) {
@@ -1203,6 +1274,7 @@ export async function executeJobCore(
     sessionId: res.sessionId,
     sessionKey: res.sessionKey,
     sources: res.sources,
+    actions: res.actions,
     model: res.model,
     provider: res.provider,
     usage: res.usage,
@@ -1227,11 +1299,7 @@ export async function executeJob(
   job.state.lastError = undefined;
   emit(state, { jobId: job.id, action: "started", runAtMs: startedAt });
 
-  let coreResult: {
-    status: CronRunStatus;
-    delivered?: boolean;
-  } & CronRunOutcome &
-    CronRunTelemetry;
+  let coreResult: Awaited<ReturnType<typeof executeGatedJobCore>>;
   const slotAtMs = opts.forced ? undefined : opts.slotAtMs;
   try {
     coreResult = await executeGatedJobCore(state, job, { slotAtMs });
@@ -1247,7 +1315,7 @@ export async function executeJob(
     startedAt,
     endedAt,
     slotAtMs,
-    usage: coreResult.usage,
+    meteredTokens: coreResult.meteredTokens,
   });
 
   emitJobFinished(state, job, coreResult, startedAt);
@@ -1280,6 +1348,7 @@ function emitJobFinished(
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,
     sources: result.sources,
+    actions: result.actions,
     runAtMs,
     durationMs: job.state.lastDurationMs,
     nextRunAtMs: job.state.nextRunAtMs,

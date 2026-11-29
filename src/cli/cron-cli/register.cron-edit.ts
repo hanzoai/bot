@@ -7,6 +7,7 @@ import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import {
   getCronChannelOptions,
   parseAt,
+  parseBudgetOptions,
   parseCronStaggerMs,
   parseDurationMs,
   warnIfCronSchedulerDisabled,
@@ -79,6 +80,9 @@ export function registerCronEditCommand(cron: Command) {
         "--failure-alert-account-id <id>",
         "Account ID for failure alert channel (multi-account setups)",
       )
+      .option("--max-tokens <n>", "Set the job's token cap per budget window")
+      .option("--budget-window <duration>", "Set the budget window length (e.g. 24h)")
+      .option("--no-budget", "Remove the job's token cap")
       .action(async (id, opts) => {
         try {
           if (opts.session === "main" && opts.message) {
@@ -332,6 +336,21 @@ export function registerCronEditCommand(cron: Command) {
               failureAlert.accountId = accountId ? accountId : undefined;
             }
             patch.failureAlert = failureAlert;
+          }
+
+          // Budget changes are owner-only: the agent's cron tool refuses them,
+          // so this command (or the cron.update RPC) is how a cap is raised or
+          // removed.
+          if (opts.budget === false) {
+            if (typeof opts.maxTokens === "string" || typeof opts.budgetWindow === "string") {
+              throw new Error("Choose --no-budget or --max-tokens/--budget-window, not both");
+            }
+            patch.budget = null;
+          } else {
+            const budget = parseBudgetOptions(opts);
+            if (budget) {
+              patch.budget = budget;
+            }
           }
 
           const res = await callGatewayFromCli("cron.update", opts, {

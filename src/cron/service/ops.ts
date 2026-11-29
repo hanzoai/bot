@@ -423,7 +423,7 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
         startedAt,
         endedAt,
         slotAtMs,
-        usage: coreResult.usage,
+        meteredTokens: coreResult.meteredTokens,
       },
       { preserveSchedule: mode === "force" },
     );
@@ -440,6 +440,7 @@ export async function run(state: CronServiceState, id: string, mode?: "due" | "f
       sessionId: coreResult.sessionId,
       sessionKey: coreResult.sessionKey,
       sources: coreResult.sources,
+      actions: coreResult.actions,
       runAtMs: startedAt,
       durationMs: job.state.lastDurationMs,
       nextRunAtMs: job.state.nextRunAtMs,

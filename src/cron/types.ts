@@ -64,8 +64,10 @@ export type CronRunOutcome = {
   summary?: string;
   sessionId?: string;
   sessionKey?: string;
-  /** Tool calls the run made, in order; see {@link CronRunSource}. */
+  /** Read-only tool calls the run made, in order; see {@link CronRunSource}. */
   sources?: CronRunSource[];
+  /** Every other tool call the run made, in order. */
+  actions?: CronRunSource[];
 };
 
 export type CronFailureAlert = {
@@ -102,11 +104,18 @@ export type CronCatchUp = { mode: "latest"; maxLateMs?: number } | { mode: "skip
 export const CRON_ON_TIME_GRACE_MS = 2 * 60_000;
 
 /**
- * A token cap per rolling window. Before a run starts, the tokens the job's
- * runs reported inside the current window are compared with `maxTokens`; at
- * or over the cap the run is skipped and the reason logged. The cap gates the
- * START of a run: the run that crosses the cap finishes. Only isolated
- * agent-turn runs report usage, so a budget is only accepted on those.
+ * A token cap per rolling window. A run is charged the input and output
+ * tokens of every model call it made (tool loops, retries, fallback models),
+ * including a run that errored or timed out after spending. Before a run
+ * starts, the window's charge is compared with `maxTokens`; at or over the cap
+ * the run is skipped and the reason logged. The cap gates the START of a run:
+ * the run that crosses the cap finishes.
+ *
+ * It fails closed: a run whose usage could not be observed is charged the
+ * whole cap, and a job with a budget refuses to run on a CLI-backed provider,
+ * which reports no usage. Only isolated agent-turn runs are metered, so a
+ * budget is only accepted on those. The counters are server-owned: no
+ * `cron.update` can write them.
  */
 export type CronBudget = {
   maxTokens: number;
@@ -120,12 +129,16 @@ export const CRON_BUDGET_DEFAULT_WINDOW_MS = 24 * 60 * 60_000;
  * One tool call the run made, as the agent runtime recorded it: the tool name
  * and the runtime's own one-line description of its arguments (a file path, a
  * URL, a query). It is measured from the tool calls, not taken from what the
- * model wrote, so it says what a result was built from.
+ * model wrote. Calls to read-only tools are a run's `sources` (what the result
+ * was built from); every other call is one of its `actions`.
  */
 export type CronRunSource = {
   tool: string;
   detail?: string;
 };
+
+/** Agent-turn payload field: long-term memory only while nothing leaves the device. */
+export type CronMemoryScope = "local-only";
 
 export type CronPayload = { kind: "systemEvent"; text: string } | CronAgentTurnPayload;
 
@@ -142,6 +155,15 @@ type CronAgentTurnPayloadFields = {
   allowUnsafeExternalContent?: boolean;
   /** If true, run with lightweight bootstrap context. */
   lightContext?: boolean;
+  /**
+   * `local-only`: the run may reach long-term memory (MEMORY.md, memory
+   * search) only when its result is not delivered anywhere AND the model
+   * endpoint it calls is on this machine. Otherwise it gets one tool, a
+   * workspace-only `read` that refuses MEMORY.md. Enforced in the agent
+   * runtime, not by the prompt. CLI-backed providers cannot be restricted, so
+   * the run refuses them.
+   */
+  memoryScope?: CronMemoryScope;
   deliver?: boolean;
   channel?: CronMessageChannel;
   to?: string;
@@ -191,9 +213,28 @@ export type CronJobState = {
   resumedAtMs?: number;
   /** Start of the current budget window (see {@link CronBudget}). */
   budgetWindowStartMs?: number;
-  /** Tokens the job's runs reported inside the current budget window. */
+  /** Tokens charged to the current budget window. */
   budgetTokensUsed?: number;
+  /**
+   * Set when a run's usage could not be observed and the whole cap was
+   * charged for it (fail closed), so the refusal can say why.
+   */
+  budgetUnmeteredAtMs?: number;
 };
+
+/**
+ * State fields only the scheduler writes. They decide whether a run may start
+ * (the budget counters) and which slots count as answered (dedup, the pause
+ * floor), so no `cron.update`, from any client or an agent's cron tool, may
+ * set them.
+ */
+export const CRON_SERVER_OWNED_STATE_KEYS = [
+  "lastSlotAtMs",
+  "resumedAtMs",
+  "budgetWindowStartMs",
+  "budgetTokensUsed",
+  "budgetUnmeteredAtMs",
+] as const satisfies ReadonlyArray<keyof CronJobState>;
 
 export type CronJob = CronJobBase<
   CronSchedule,
@@ -226,5 +267,6 @@ export type CronJobPatch = Partial<
   budget?: CronBudget | null;
   payload?: CronPayloadPatch;
   delivery?: CronDeliveryPatch;
-  state?: Partial<CronJobState>;
+  /** Server-owned fields ({@link CRON_SERVER_OWNED_STATE_KEYS}) are not patchable. */
+  state?: Partial<Omit<CronJobState, (typeof CRON_SERVER_OWNED_STATE_KEYS)[number]>>;
 };

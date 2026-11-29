@@ -8,6 +8,8 @@ import type { ExecElevatedDefaults, ExecToolDefaults } from "../../bash-tools.js
 import type { BlockReplyPayload } from "../../pi-embedded-payloads.js";
 import type { BlockReplyChunking, ToolResultFormat } from "../../pi-embedded-subscribe.js";
 import type { SkillSnapshot } from "../../skills.js";
+import type { EmbeddedRunUsageTotals } from "../types.js";
+import type { LongTermMemoryAccess } from "./long-term-memory-gate.js";
 
 // Simplified tool definition for client-provided tools (OpenResponses hosted tools)
 export type ClientToolDefinition = {
@@ -60,6 +62,18 @@ export type RunEmbeddedPiAgentParams = {
   requireExplicitMessageTarget?: boolean;
   /** If true, omit the message tool from the tool list. */
   disableMessageTool?: boolean;
+  /**
+   * Whether the run may reach long-term memory (MEMORY.md and the memory
+   * tools). See long-term-memory-gate.ts. Absent means "full".
+   */
+  longTermMemoryAccess?: LongTermMemoryAccess;
+  /**
+   * Called after every attempt with the run's accumulated usage so far: the
+   * sum over every model call in every attempt (tool loops, retries,
+   * compaction retries). Lets a caller meter a run that later throws or is
+   * aborted, whose result it never receives.
+   */
+  onUsage?: (usage: EmbeddedRunUsageTotals) => void;
   sessionFile: string;
   workspaceDir: string;
   agentDir?: string;

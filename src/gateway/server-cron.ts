@@ -282,7 +282,7 @@ export function buildGatewayCronService(params: {
         deps: { ...params.deps, runtime: defaultRuntime },
       });
     },
-    runIsolatedAgentJob: async ({ job, message, abortSignal }) => {
+    runIsolatedAgentJob: async ({ job, message, abortSignal, onUsage }) => {
       const { agentId, cfg: runtimeConfig } = resolveCronAgent(job.agentId);
       return await runCronIsolatedAgentTurn({
         cfg: runtimeConfig,
@@ -290,6 +290,7 @@ export function buildGatewayCronService(params: {
         job,
         message,
         abortSignal,
+        onUsage,
         agentId,
         sessionKey: `cron:${job.id}`,
         lane: "cron",
@@ -490,6 +491,7 @@ export function buildGatewayCronService(params: {
             durationMs: evt.durationMs,
             nextRunAtMs: evt.nextRunAtMs,
             sources: evt.sources,
+            actions: evt.actions,
             model: evt.model,
             provider: evt.provider,
             usage: evt.usage,

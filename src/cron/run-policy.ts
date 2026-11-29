@@ -5,7 +5,7 @@ import {
   type CronCatchUp,
   type CronJob,
   type CronRunSource,
-  type CronUsageSummary,
+  type CronRunStatus,
 } from "./types.js";
 
 /** Smallest `maxLateMs` accepted; below the scheduler's own wake cadence it would drop on-time runs. */
@@ -16,6 +16,30 @@ export const CRON_MIN_BUDGET_WINDOW_MS = 60 * 60_000;
 export const CRON_MAX_RUN_SOURCES = 50;
 /** Longest per-source detail kept. */
 export const CRON_MAX_RUN_SOURCE_DETAIL_CHARS = 300;
+
+/**
+ * Tools that only read. A call to one of these is a source of the result;
+ * a call to anything else (exec, write, edit, message, browser, cron, any
+ * plugin tool) is an action, because it may have changed something. Unknown
+ * tools are actions: calling a write a "source" would overstate provenance.
+ */
+export const CRON_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "read",
+  "ls",
+  "find",
+  "grep",
+  "glob",
+  "memory_search",
+  "memory_get",
+  "web_search",
+  "web_fetch",
+  "sessions_list",
+  "sessions_history",
+  "session_status",
+  "agents_list",
+  "image",
+  "pdf",
+]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -70,14 +94,14 @@ export function parseCronBudget(value: unknown): CronBudget {
   return { maxTokens: value.maxTokens, windowMs: value.windowMs };
 }
 
-/** A budget counts reported usage, and only isolated agent turns report any. */
+/** A budget meters isolated agent-turn runs; nothing else is metered. */
 export function assertBudgetSupported(job: Pick<CronJob, "budget" | "sessionTarget" | "payload">) {
   if (!job.budget) {
     return;
   }
   if (job.sessionTarget !== "isolated" || job.payload.kind !== "agentTurn") {
     throw new Error(
-      'cron budget requires sessionTarget="isolated" with an agentTurn payload: main-session runs report no token usage, so a cap there would never trip',
+      'cron budget requires sessionTarget="isolated" with an agentTurn payload: main-session runs are not metered, so a cap there would never trip',
     );
   }
 }
@@ -147,34 +171,47 @@ export function resolveRunSkipReason(params: {
     if (used >= budget.maxTokens) {
       const windowStart = job.state.budgetWindowStartMs ?? nowMs;
       const reopensAt = new Date(windowStart + resolveBudgetWindowMs(budget)).toISOString();
+      const unmetered = job.state.budgetUnmeteredAtMs;
+      if (typeof unmetered === "number" && unmetered >= windowStart) {
+        return `budget: the run at ${new Date(unmetered).toISOString()} reported no usage, so the whole cap of ${budget.maxTokens} tokens was charged for it; the next window opens at ${reopensAt}`;
+      }
       return `budget: ${used} of ${budget.maxTokens} tokens used in this window; the next window opens at ${reopensAt}`;
     }
   }
   return undefined;
 }
 
-function resolveReportedTokens(usage: CronUsageSummary | undefined): number {
+/**
+ * What a run is charged: the input and output tokens of every model call it
+ * made, from the agent runtime's own accumulator (EmbeddedRunUsageTotals),
+ * summed over fallback models. Cache reads and writes are not counted.
+ */
+export function meterRunTokens(usage: { input?: number; output?: number } | undefined): number {
   if (!usage) {
     return 0;
   }
-  const total = usage.total_tokens;
-  if (typeof total === "number" && Number.isFinite(total) && total > 0) {
-    return total;
-  }
-  const input = typeof usage.input_tokens === "number" ? usage.input_tokens : 0;
-  const output = typeof usage.output_tokens === "number" ? usage.output_tokens : 0;
-  const sum = input + output;
-  return Number.isFinite(sum) && sum > 0 ? sum : 0;
+  const input = typeof usage.input === "number" && Number.isFinite(usage.input) ? usage.input : 0;
+  const output =
+    typeof usage.output === "number" && Number.isFinite(usage.output) ? usage.output : 0;
+  return Math.max(0, input) + Math.max(0, output);
 }
 
-/** Add a finished run's reported tokens to the job's budget window. */
+/**
+ * Charge a finished run to the job's budget window.
+ *
+ * `meteredTokens` is what the run was observed to spend. A run that was not
+ * skipped but has no observed spend is charged the whole cap: either its
+ * provider reports no usage, or it was cut off before reporting, and in both
+ * cases the real spend is unknown. Fail closed. Returns `unmetered: true`
+ * when that happened, so the caller can log it.
+ */
 export function recordBudgetUsage(
   job: CronJob,
-  params: { startedAt: number; usage?: CronUsageSummary },
-) {
+  params: { startedAt: number; status: CronRunStatus; meteredTokens?: number },
+): { unmetered: boolean } {
   const budget = job.budget;
-  if (!budget) {
-    return;
+  if (!budget || params.status === "skipped") {
+    return { unmetered: false };
   }
   const windowStart = job.state.budgetWindowStartMs;
   if (
@@ -184,23 +221,35 @@ export function recordBudgetUsage(
   ) {
     job.state.budgetWindowStartMs = params.startedAt;
     job.state.budgetTokensUsed = 0;
+    job.state.budgetUnmeteredAtMs = undefined;
   }
-  job.state.budgetTokensUsed =
-    (job.state.budgetTokensUsed ?? 0) + resolveReportedTokens(params.usage);
+  const metered =
+    typeof params.meteredTokens === "number" && Number.isFinite(params.meteredTokens)
+      ? Math.max(0, params.meteredTokens)
+      : 0;
+  if (metered === 0) {
+    job.state.budgetTokensUsed = Math.max(job.state.budgetTokensUsed ?? 0, budget.maxTokens);
+    job.state.budgetUnmeteredAtMs = params.startedAt;
+    return { unmetered: true };
+  }
+  job.state.budgetTokensUsed = (job.state.budgetTokensUsed ?? 0) + metered;
+  return { unmetered: false };
 }
 
 /**
- * Turn the agent runtime's tool-call records into run sources: keep order,
- * drop exact repeats (the same file read twice is one source), bound the size.
+ * Turn the agent runtime's tool-call records into a run's `sources` (calls
+ * to read-only tools) and `actions` (every other call): keep order, drop
+ * exact repeats (the same file read twice is one source), bound the size.
  */
-export function buildCronRunSources(
+export function buildCronRunToolCalls(
   toolMetas: ReadonlyArray<{ toolName?: string; meta?: string }> | undefined,
-): CronRunSource[] | undefined {
+): { sources?: CronRunSource[]; actions?: CronRunSource[] } {
   if (!toolMetas || toolMetas.length === 0) {
-    return undefined;
+    return {};
   }
   const seen = new Set<string>();
   const sources: CronRunSource[] = [];
+  const actions: CronRunSource[] = [];
   for (const entry of toolMetas) {
     const tool = typeof entry.toolName === "string" ? entry.toolName.trim() : "";
     if (!tool) {
@@ -213,10 +262,13 @@ export function buildCronRunSources(
       continue;
     }
     seen.add(key);
-    sources.push(detail ? { tool, detail } : { tool });
-    if (sources.length >= CRON_MAX_RUN_SOURCES) {
-      break;
+    const bucket = CRON_READ_ONLY_TOOLS.has(tool) ? sources : actions;
+    if (bucket.length < CRON_MAX_RUN_SOURCES) {
+      bucket.push(detail ? { tool, detail } : { tool });
     }
   }
-  return sources.length > 0 ? sources : undefined;
+  return {
+    ...(sources.length > 0 ? { sources } : {}),
+    ...(actions.length > 0 ? { actions } : {}),
+  };
 }
