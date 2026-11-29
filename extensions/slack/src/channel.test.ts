@@ -2,12 +2,16 @@ import type { BotConfig } from "@hanzo/bot/plugin-sdk/slack";
 import { describe, expect, it, vi } from "vitest";
 
 const handleSlackActionMock = vi.fn();
+const sendMessageSlackMock = vi.fn();
+const loadSlackConfigMock = vi.fn();
 
 vi.mock("./runtime.js", () => ({
   getSlackRuntime: () => ({
+    config: { loadConfig: loadSlackConfigMock },
     channel: {
       slack: {
         handleSlackAction: handleSlackActionMock,
+        sendMessageSlack: sendMessageSlackMock,
       },
     },
   }),
@@ -45,6 +49,25 @@ describe("slackPlugin actions", () => {
       {},
       undefined,
     );
+  });
+});
+
+describe("slackPlugin inbound adapter", () => {
+  it("normalizes channel, user, and URL-style targets", () => {
+    expect(slackPlugin.messaging?.normalizeTarget?.(" C123 ")).toBe("channel:c123");
+    expect(slackPlugin.messaging?.normalizeTarget?.("user:U123")).toBe("user:u123");
+    expect(slackPlugin.messaging?.normalizeTarget?.("#General")).toBe("channel:general");
+  });
+
+  it("sends the pairing approval through the Slack runtime", async () => {
+    loadSlackConfigMock.mockReturnValue({
+      channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
+    });
+    sendMessageSlackMock.mockResolvedValue({ messageId: "approval-1" });
+
+    await slackPlugin.pairing!.notifyApproval!({ id: "U123" });
+
+    expect(sendMessageSlackMock).toHaveBeenCalledWith("user:U123", expect.any(String));
   });
 });
 

@@ -34,3 +34,25 @@ describe("discordPlugin outbound", () => {
     expect(result).toMatchObject({ channel: "discord", messageId: "m1" });
   });
 });
+
+describe("discordPlugin inbound adapter", () => {
+  it("normalizes bare channel IDs and user mentions", () => {
+    expect(discordPlugin.messaging?.normalizeTarget?.("123456789012345678")).toBe(
+      "channel:123456789012345678",
+    );
+    expect(discordPlugin.messaging?.normalizeTarget?.("<@!123456789012345678>")).toBe(
+      "user:123456789012345678",
+    );
+  });
+
+  it("sends the pairing approval through the Discord runtime", async () => {
+    const sendMessageDiscord = vi.fn().mockResolvedValue({ messageId: "approval-1" });
+    setDiscordRuntime({
+      channel: { discord: { sendMessageDiscord } },
+    } as unknown as PluginRuntime);
+
+    await discordPlugin.pairing!.notifyApproval!({ id: "123456789012345678" });
+
+    expect(sendMessageDiscord).toHaveBeenCalledWith("user:123456789012345678", expect.any(String));
+  });
+});

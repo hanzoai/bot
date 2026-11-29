@@ -226,3 +226,28 @@ describe("telegramPlugin duplicate token guard", () => {
     );
   });
 });
+
+describe("telegramPlugin inbound adapter", () => {
+  it("normalizes usernames, chat IDs, and topic targets", () => {
+    expect(telegramPlugin.messaging?.normalizeTarget?.("@MyChannel")).toBe(
+      "telegram:@mychannel",
+    );
+    expect(telegramPlugin.messaging?.normalizeTarget?.("-1001234567890:topic:9")).toBe(
+      "telegram:-1001234567890:topic:9",
+    );
+  });
+
+  it("sends the pairing approval through the Telegram runtime", async () => {
+    const sendMessageTelegram = vi.fn().mockResolvedValue({ messageId: "approval-1" });
+    setTelegramRuntime({
+      config: { loadConfig: vi.fn(() => createCfg()) },
+      channel: { telegram: { resolveTelegramToken: vi.fn(() => ({ token: "token-ops" })), sendMessageTelegram } },
+    } as never);
+
+    await telegramPlugin.pairing!.notifyApproval!({ cfg: createCfg(), id: "12345" });
+
+    expect(sendMessageTelegram).toHaveBeenCalledWith("12345", expect.any(String), {
+      token: "token-ops",
+    });
+  });
+});
