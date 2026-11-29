@@ -133,11 +133,14 @@ export function createCronServiceState(deps: CronServiceDeps): CronServiceState 
 export type CronRunMode = "due" | "force";
 export type CronWakeMode = "now" | "next-heartbeat";
 
+/** The `cron.status` response. */
 export type CronStatusSummary = {
   enabled: boolean;
   storePath: string;
   jobs: number;
   nextWakeAtMs: number | null;
+  /** IANA zone a cron schedule without its own `tz` fires in. */
+  timezone: string;
 };
 
 export type CronRunResult =

@@ -70,4 +70,37 @@ describe("CronService.status timezone", () => {
       cron.stop();
     }
   });
+
+  // An unusable host TZ makes the process clock run in UTC, but Node does not
+  // resolve it to "UTC": "Invalid/Zone" resolves to undefined and "" to
+  // "Etc/Unknown", which croner rejects outright. The reported zone must be the
+  // one a tz-less routine actually fires in, and the routine must still fire.
+  it.each([
+    ["an unknown zone", "Invalid/Zone"],
+    ["an empty value", ""],
+  ])("reports UTC and schedules in UTC when TZ is %s", async (_label, tz) => {
+    vi.stubEnv("TZ", tz);
+    const { storePath } = await makeStorePath();
+    const cron = createCronService(storePath);
+    await cron.start();
+
+    try {
+      const job = await cron.add({
+        name: "daily-digest",
+        enabled: true,
+        schedule: { kind: "cron", expr: "0 9 * * *", staggerMs: 0 },
+        sessionTarget: "main",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "systemEvent", text: "digest" },
+      });
+
+      const status = await cron.status();
+      expect(status.timezone).toBe("UTC");
+      const nextRunAtMs = job.state.nextRunAtMs;
+      expect(typeof nextRunAtMs).toBe("number");
+      expect(new Date(nextRunAtMs!).toISOString()).toMatch(/T09:00:00\.000Z$/);
+    } finally {
+      cron.stop();
+    }
+  });
 });
