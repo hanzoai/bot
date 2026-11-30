@@ -9,6 +9,30 @@ export const DEFAULT_HANZOD_ORIGIN = "http://127.0.0.1:3690";
 /** Hosted Hanzo Cloud API origin. */
 export const DEFAULT_HANZO_CLOUD_ORIGIN = "https://api.hanzo.ai";
 
+/**
+ * Resolve the Hanzo Cloud API base URL.
+ *
+ * Allows callers to override the default cloud endpoint via the `HANZO_CLOUD_URL`
+ * environment variable. This is useful for offline‑first setups where a local
+ * cloud emulator runs on a non‑standard port (e.g. `http://127.0.0.1:8080/v1`).
+ *
+ * @param env Process environment (defaults to `process.env`).
+ * @returns The resolved cloud base URL, without a trailing slash.
+ */
+export function resolveHanzoCloudOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.HANZO_CLOUD_URL?.trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      const pathname = parsed.pathname.replace(/\/+$/, "");
+      return `${parsed.origin}${pathname}`;
+    } catch {
+      // If parsing fails, fall back to default cloud origin.
+    }
+  }
+  return DEFAULT_HANZO_CLOUD_ORIGIN;
+}
+
 export interface GatewayStatus {
   connected: boolean;
   url: string;

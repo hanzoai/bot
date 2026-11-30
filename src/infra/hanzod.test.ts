@@ -215,3 +215,32 @@ describe("unified hanzod backend (127.0.0.1:3690)", () => {
     );
   });
 });
+import { resolveHanzoCloudOrigin, DEFAULT_HANZO_CLOUD_ORIGIN } from "./hanzod.js";
+
+describe("resolveHanzoCloudOrigin", () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+  });
+
+  test("returns default when env var not set", () => {
+    delete process.env.HANZO_CLOUD_URL;
+    expect(resolveHanzoCloudOrigin()).toBe(DEFAULT_HANZO_CLOUD_ORIGIN);
+  });
+
+  test("uses HANZO_CLOUD_URL when valid", () => {
+    process.env.HANZO_CLOUD_URL = "http://127.0.0.1:8080/v1/";
+    expect(resolveHanzoCloudOrigin()).toBe("http://127.0.0.1:8080/v1");
+  });
+
+  test("trims whitespace and trailing slashes", () => {
+    process.env.HANZO_CLOUD_URL = "  https://localhost:1234/api///  ";
+    expect(resolveHanzoCloudOrigin()).toBe("https://localhost:1234/api");
+  });
+
+  test("falls back to default on invalid URL", () => {
+    process.env.HANZO_CLOUD_URL = "not-a-url";
+    expect(resolveHanzoCloudOrigin()).toBe(DEFAULT_HANZO_CLOUD_ORIGIN);
+  });
+});
