@@ -92,6 +92,13 @@ export function registerOnboardCommand(program: Command) {
   }
 
   command
+    .option("--engine-url <url>", "Local Hanzo Engine endpoint URL (default: http://127.0.0.1:1234)")
+    .option("--cloud-url <url>", "Local or remote Hanzo Cloud endpoint URL (default: http://127.0.0.1:8080)")
+    .option(
+      "--offline",
+      "Run onboarding in offline-first mode wired to local engine (:1234) and cloud (:8080)",
+      false,
+    )
     .option("--custom-base-url <url>", "Custom provider base URL")
     .option("--custom-api-key <key>", "Custom provider API key (optional)")
     .option("--custom-model-id <id>", "Custom provider model ID")
@@ -139,6 +146,9 @@ export function registerOnboardCommand(program: Command) {
           flow: opts.flow as "quickstart" | "advanced" | "manual" | undefined,
           mode: opts.mode as "local" | "remote" | undefined,
           authChoice: opts.authChoice as AuthChoice | undefined,
+          engineUrl: opts.engineUrl as string | undefined,
+          cloudUrl: opts.cloudUrl as string | undefined,
+          offline: Boolean(opts.offline),
           tokenProvider: opts.tokenProvider as string | undefined,
           token: opts.token as string | undefined,
           tokenProfileId: opts.tokenProfileId as string | undefined,

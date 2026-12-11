@@ -49,9 +49,12 @@ export type AuthChoice =
   | "volcengine-api-key"
   | "byteplus-api-key"
   | "qianfan-api-key"
+  | "hanzo-local"
+  | "hanzo-cloud"
   | "custom-api-key"
   | "skip";
 export type AuthChoiceGroupId =
+  | "hanzo"
   | "openai"
   | "anthropic"
   | "chutes"
@@ -138,6 +141,9 @@ export type OnboardOptions = {
   customBaseUrl?: string;
   customApiKey?: string;
   customModelId?: string;
+  engineUrl?: string;
+  cloudUrl?: string;
+  offline?: boolean;
   customProviderId?: string;
   customCompatibility?: "openai" | "anthropic";
   gatewayPort?: number;

@@ -1,6 +1,7 @@
 import {
-  DEFAULT_HANZO_CLOUD_ORIGIN,
   DEFAULT_HANZOD_ORIGIN,
+  resolveHanzoCloudOrigin,
+  resolveHanzoEngineOrigin,
   resolveSharedHanzoToken,
 } from "./hanzod.js";
 
@@ -16,28 +17,31 @@ export interface HanzodChatMessage {
 }
 
 /**
- * Unified `HanzodBotClient` — defaults `localBaseUrl` to `http://127.0.0.1:3690`
- * (replacing legacy `:18789` gateway and `:36900` standalone engine):
- * - `endpoint === 'local'`: `${localBaseUrl}/v1/bot/bots/${id}/run` -> `${localBaseUrl}/v1/engine/chat/completions`
- * - `endpoint === 'cloud'`: `${cloudBaseUrl}/v1/chat/completions` -> `${localBaseUrl}/v1/engine/chat/completions`
+ * Unified `HanzodBotClient` — keeps `localBaseUrl` dedicated to `hanzod` (`:3690`),
+ * tracks `engineBaseUrl` separately (`HANZO_ENGINE_URL` / `:1234`), and resolves
+ * `cloudBaseUrl` (`HANZO_CLOUD_URL`) dynamically per call unless pinned in opts.
  */
 export class HanzodBotClient {
   readonly localBaseUrl: string;
-  readonly cloudBaseUrl: string;
+  private readonly pinnedEngineBaseUrl?: string;
+  private readonly pinnedCloudBaseUrl?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly getToken: () => string | null;
 
   constructor(opts?: {
     localBaseUrl?: string;
+    engineBaseUrl?: string;
     cloudBaseUrl?: string;
     token?: string | (() => string | null);
     fetchImpl?: typeof fetch;
   }) {
     this.localBaseUrl = (opts?.localBaseUrl?.trim() || DEFAULT_HANZOD_ORIGIN).replace(/\/+$/, "");
-    this.cloudBaseUrl = (opts?.cloudBaseUrl?.trim() || DEFAULT_HANZO_CLOUD_ORIGIN).replace(
-      /\/+$/,
-      "",
-    );
+    this.pinnedEngineBaseUrl = opts?.engineBaseUrl?.trim()
+      ? opts.engineBaseUrl.trim().replace(/\/+$/, "")
+      : undefined;
+    this.pinnedCloudBaseUrl = opts?.cloudBaseUrl?.trim()
+      ? opts.cloudBaseUrl.trim().replace(/\/+$/, "")
+      : undefined;
     this.fetchImpl = opts?.fetchImpl ?? fetch;
     this.getToken =
       typeof opts?.token === "function"
@@ -45,6 +49,14 @@ export class HanzodBotClient {
         : typeof opts?.token === "string"
           ? () => opts.token as string
           : () => resolveSharedHanzoToken();
+  }
+
+  get engineBaseUrl(): string {
+    return this.pinnedEngineBaseUrl ?? resolveHanzoEngineOrigin();
+  }
+
+  get cloudBaseUrl(): string {
+    return this.pinnedCloudBaseUrl ?? resolveHanzoCloudOrigin();
   }
 
   private buildHeaders(includeAuth: boolean): Record<string, string> {

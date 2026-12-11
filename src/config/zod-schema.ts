@@ -206,6 +206,12 @@ export const BotSchema = z
       })
       .strict()
       .optional(),
+    cloud: z
+      .object({
+        baseUrl: z.string().optional(),
+      })
+      .strict()
+      .optional(),
     diagnostics: z
       .object({
         enabled: z.boolean().optional(),

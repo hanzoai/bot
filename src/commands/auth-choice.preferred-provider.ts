@@ -46,6 +46,8 @@ const PREFERRED_PROVIDER_BY_AUTH_CHOICE: Partial<Record<AuthChoice, string>> = {
   "byteplus-api-key": "byteplus",
   "minimax-portal": "minimax-portal",
   "qianfan-api-key": "qianfan",
+  "hanzo-local": "hanzo",
+  "hanzo-cloud": "hanzo",
   "custom-api-key": "custom",
 };
 

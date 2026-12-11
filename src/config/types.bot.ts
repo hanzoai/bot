@@ -101,6 +101,10 @@ export type BotConfig = {
   canvasHost?: CanvasHostConfig;
   talk?: TalkConfig;
   gateway?: GatewayConfig;
+  cloud?: {
+    /** Hanzo Cloud endpoint URL (e.g. http://127.0.0.1:8080 for local offline-first mode). */
+    baseUrl?: string;
+  };
   memory?: MemoryConfig;
   acp?: AcpConfig;
 };

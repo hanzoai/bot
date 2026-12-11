@@ -68,6 +68,14 @@ export function inferAuthChoiceFromFlags(opts: OnboardOptions): AuthChoiceInfere
     });
   }
 
+  if (opts.offline || hasStringValue(opts.engineUrl)) {
+    matches.push({
+      optionKey: "engineUrl" as any,
+      authChoice: "hanzo-local",
+      label: opts.offline ? "--offline" : "--engine-url",
+    });
+  }
+
   return {
     choice: matches[0]?.authChoice,
     matches,

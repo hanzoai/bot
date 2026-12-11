@@ -211,6 +211,11 @@ export function resolveHanzoGatewayBaseUrl(env: NodeJS.ProcessEnv = process.env)
   if (direct) {
     return direct.replace(/\/+$/, "");
   }
+  const engineUrl = env.HANZO_ENGINE_URL?.trim();
+  if (engineUrl) {
+    const clean = engineUrl.replace(/\/+$/, "");
+    return clean.endsWith("/v1") ? clean : `${clean}/v1`;
+  }
   const apiBase = env.HANZO_API_BASE?.trim();
   if (apiBase) {
     return `${apiBase.replace(/\/+$/, "")}/v1`;
@@ -227,6 +232,9 @@ export function resolveHanzoGatewayBaseUrl(env: NodeJS.ProcessEnv = process.env)
   }
   if (env.HANZO_BACKEND?.trim().toLowerCase() === "hanzod") {
     return "http://127.0.0.1:3690/v1";
+  }
+  if (env.HANZO_OFFLINE === "1" || env.HANZO_LOCAL === "1") {
+    return "http://127.0.0.1:1234/v1";
   }
   return "https://api.hanzo.ai/v1";
 }
