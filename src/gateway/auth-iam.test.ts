@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { randomBytes } from "node:crypto";
+import { exportJWK, generateKeyPair, SignJWT, UnsecuredJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { keypair, mint, publicJWK } from "../test-helpers/iam-mldsa.js";
 import { clearJwksCache, validateIamToken } from "./auth-iam.js";
@@ -155,6 +156,31 @@ describe("validateIamToken", () => {
     expect((await validateIamToken(forged, config())).ok).toBe(false);
     expect((await validateIamToken("not-a-jwt", config())).ok).toBe(false);
   });
+
+  it("refuses a token with no alg, an HMAC alg or an EC alg, and a token with no expiry", async () => {
+    const claims = { sub: "u", orgs: [{ org: "a" }] };
+    const refused = { ok: false, reason: "iam_signature_invalid" };
+    const unsecured = new UnsecuredJWT(claims).setIssuer(issuer).setExpirationTime("5m").encode();
+    expect(await validateIamToken(unsecured, config())).toEqual(refused);
+    const hmac = await new SignJWT(claims)
+      .setProtectedHeader({ alg: "HS256", kid: "k1" })
+      .setIssuer(issuer)
+      .setExpirationTime("5m")
+      .sign(randomBytes(32));
+    expect(await validateIamToken(hmac, config())).toEqual(refused);
+    const ec = await generateKeyPair("ES256");
+    const elliptic = await new SignJWT(claims)
+      .setProtectedHeader({ alg: "ES256", kid: "k1" })
+      .setIssuer(issuer)
+      .setExpirationTime("5m")
+      .sign(ec.privateKey);
+    expect(await validateIamToken(elliptic, config())).toEqual(refused);
+    const forever = await new SignJWT(claims)
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer(issuer)
+      .sign(key);
+    expect(await validateIamToken(forever, config())).toEqual(refused);
+  });
 });
 
 describe("validateIamToken on an ML-DSA-65 token", () => {
@@ -191,6 +217,13 @@ describe("validateIamToken on an ML-DSA-65 token", () => {
     });
     const forged = mint(keypair().secretKey, { sub: "u", iss: issuer, exp: Math.floor(Date.now() / 1000) + 300 }, { header: { kid: "m1" } });
     expect(await validateIamToken(forged, config())).toEqual({
+      ok: false,
+      reason: "iam_signature_invalid",
+    });
+  });
+
+  it("refuses a token with no expiry", async () => {
+    expect(await validateIamToken(signed({ sub: "u" }, { exp: undefined }), config())).toEqual({
       ok: false,
       reason: "iam_signature_invalid",
     });

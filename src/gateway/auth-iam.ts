@@ -98,6 +98,9 @@ function keySetFor(url: string) {
   return set;
 }
 
+/** The classical algorithms a token of ours may still carry until IAM signs only ML-DSA-65. */
+const CLASSICAL_ALGORITHMS = ["RS256"];
+
 /** The ML-DSA-65 verification keys of each JWKS URL, read once per URL and cached inside. */
 const mldsaKeys = new Map<string, Keys>();
 
@@ -143,12 +146,20 @@ export async function validateIamToken(
     const jwksUrl = config.jwksUrl ?? `${issuer}${IAM_JWKS_PATH}`;
     // serverUrl, and any further issuer the config names: each matched exactly.
     const issuers = [issuer, ...(config.issuers ?? []).map((i) => i.replace(/\/+$/, ""))];
-    // IAM signs ML-DSA-65. The header names the algorithm before any key is read.
+    // IAM signs ML-DSA-65. The header names the algorithm before any key is read. The classical
+    // path is the one IAM has signed until now, RS256: no other alg, and a token with no expiry
+    // is no token.
     const verified =
       headerAlg(token) === "ML-DSA-65"
         ? await verifyMLDSA65(token, mldsaKeysFor(jwksUrl), { issuer: issuers, clockTolerance: 30 })
-        : (await jwtVerify(token, keySetFor(jwksUrl), { issuer: issuers, clockTolerance: 30 }))
-            .payload;
+        : (
+            await jwtVerify(token, keySetFor(jwksUrl), {
+              algorithms: CLASSICAL_ALGORITHMS,
+              clockTolerance: 30,
+              issuer: issuers,
+              requiredClaims: ["exp"],
+            })
+          ).payload;
     claims = verified as IamJwtClaims & Record<string, unknown>;
   } catch (err) {
     const code = (err as { code?: string }).code;

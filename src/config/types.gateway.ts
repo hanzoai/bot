@@ -109,7 +109,7 @@ export type GatewayControlUiConfig = {
 export type GatewayAuthMode = "none" | "token" | "trusted-proxy" | "iam";
 
 export type GatewayIamConfig = {
-  /** IAM server URL (e.g. "https://iam.hanzo.ai"). */
+  /** IAM server URL, also the issuer its tokens carry (e.g. "https://hanzo.ai"). */
   serverUrl: string;
   /** OAuth2 client ID registered with the IAM server. */
   clientId: string;
