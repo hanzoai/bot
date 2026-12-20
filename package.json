@@ -353,6 +353,7 @@
     "@mariozechner/pi-coding-agent": "catalog:",
     "@mariozechner/pi-tui": "catalog:",
     "@mozilla/readability": "catalog:",
+    "@noble/post-quantum": "catalog:",
     "@sinclair/typebox": "catalog:",
     "@slack/bolt": "catalog:",
     "@slack/web-api": "catalog:",

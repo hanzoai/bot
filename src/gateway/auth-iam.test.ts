@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { keypair, mint, publicJWK } from "../test-helpers/iam-mldsa.js";
 import { clearJwksCache, validateIamToken } from "./auth-iam.js";
 
 // validateIamToken against a JWKS this test serves and tokens shaped the way
@@ -12,6 +13,7 @@ import { clearJwksCache, validateIamToken } from "./auth-iam.js";
 let server: Server;
 let issuer = "";
 let key: CryptoKey;
+const mldsa = keypair();
 
 beforeAll(async () => {
   const pair = await generateKeyPair("RS256");
@@ -19,7 +21,11 @@ beforeAll(async () => {
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256", use: "sig" };
   server = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify(req.url === "/v1/iam/.well-known/jwks" ? { keys: [jwk] } : {}));
+    res.end(
+      JSON.stringify(
+        req.url === "/v1/iam/.well-known/jwks" ? { keys: [jwk, publicJWK("m1", mldsa.publicKey)] } : {},
+      ),
+    );
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -148,5 +154,45 @@ describe("validateIamToken", () => {
       .sign(other.privateKey);
     expect((await validateIamToken(forged, config())).ok).toBe(false);
     expect((await validateIamToken("not-a-jwt", config())).ok).toBe(false);
+  });
+});
+
+describe("validateIamToken on an ML-DSA-65 token", () => {
+  const signed = (claims: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+    mint(
+      mldsa.secretKey,
+      {
+        iss: issuer,
+        aud: "hanzo-bot",
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 300,
+        ...claims,
+        ...over,
+      },
+      { header: { kid: "m1" } },
+    );
+
+  it("reads a person's home org and membership from the published AKP key", async () => {
+    const r = await validateIamToken(
+      signed({ sub: "0b5e-uuid", owner: "hanzo", orgs: [{ org: "acme" }, { org: "globex" }] }),
+      config(),
+    );
+    expect(r).toMatchObject({ ok: true, userId: "0b5e-uuid", owner: "acme", orgIds: ["acme", "globex"] });
+  });
+
+  it("refuses another brand's issuer, an expired token and a key the JWKS never published", async () => {
+    expect(await validateIamToken(signed({ sub: "u" }, { iss: "https://lux.id" }), config())).toEqual({
+      ok: false,
+      reason: "iam_signature_invalid",
+    });
+    expect(await validateIamToken(signed({ sub: "u" }, { exp: 1 }), config())).toEqual({
+      ok: false,
+      reason: "iam_token_expired",
+    });
+    const forged = mint(keypair().secretKey, { sub: "u", iss: issuer, exp: Math.floor(Date.now() / 1000) + 300 }, { header: { kid: "m1" } });
+    expect(await validateIamToken(forged, config())).toEqual({
+      ok: false,
+      reason: "iam_signature_invalid",
+    });
   });
 });

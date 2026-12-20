@@ -16,6 +16,7 @@ import {
 } from "@hanzo/iam";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { GatewayIamConfig } from "../config/types.gateway.js";
+import { headerAlg, Keys, verify as verifyMLDSA65 } from "./mldsa-jws.js";
 
 /** Canonical HIP-0111 JWKS path — what IAM's discovery document advertises. */
 const IAM_JWKS_PATH = "/v1/iam/.well-known/jwks";
@@ -97,6 +98,18 @@ function keySetFor(url: string) {
   return set;
 }
 
+/** The ML-DSA-65 verification keys of each JWKS URL, read once per URL and cached inside. */
+const mldsaKeys = new Map<string, Keys>();
+
+function mldsaKeysFor(url: string): Keys {
+  let keys = mldsaKeys.get(url);
+  if (!keys) {
+    keys = new Keys(url);
+    mldsaKeys.set(url, keys);
+  }
+  return keys;
+}
+
 /** IAM's identity class for a client_credentials token (hanzoai/iam schema.Program). */
 const APPLICATION = "application";
 
@@ -127,21 +140,21 @@ export async function validateIamToken(
   const issuer = config.serverUrl.replace(/\/+$/, "");
   let claims: IamJwtClaims & Record<string, unknown>;
   try {
-    const verified = await jwtVerify(
-      token,
-      keySetFor(config.jwksUrl ?? `${issuer}${IAM_JWKS_PATH}`),
-      {
-        // serverUrl, and any further issuer the config names: each matched exactly.
-        issuer: [issuer, ...(config.issuers ?? []).map((i) => i.replace(/\/+$/, ""))],
-        clockTolerance: 30,
-      },
-    );
-    claims = verified.payload as IamJwtClaims & Record<string, unknown>;
+    const jwksUrl = config.jwksUrl ?? `${issuer}${IAM_JWKS_PATH}`;
+    // serverUrl, and any further issuer the config names: each matched exactly.
+    const issuers = [issuer, ...(config.issuers ?? []).map((i) => i.replace(/\/+$/, ""))];
+    // IAM signs ML-DSA-65. The header names the algorithm before any key is read.
+    const verified =
+      headerAlg(token) === "ML-DSA-65"
+        ? await verifyMLDSA65(token, mldsaKeysFor(jwksUrl), { issuer: issuers, clockTolerance: 30 })
+        : (await jwtVerify(token, keySetFor(jwksUrl), { issuer: issuers, clockTolerance: 30 }))
+            .payload;
+    claims = verified as IamJwtClaims & Record<string, unknown>;
   } catch (err) {
     const code = (err as { code?: string }).code;
     return {
       ok: false,
-      reason: code === "ERR_JWT_EXPIRED" ? "iam_token_expired" : "iam_signature_invalid",
+      reason: code === "ERR_JWT_EXPIRED" || code === "expired" ? "iam_token_expired" : "iam_signature_invalid",
     };
   }
 
@@ -184,4 +197,5 @@ export async function validateIamToken(
 /** Force-clear the JWKS cache (for testing or key rotation). */
 export function clearJwksCache(): void {
   keySets.clear();
+  mldsaKeys.clear();
 }
