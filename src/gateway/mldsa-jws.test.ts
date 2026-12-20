@@ -270,10 +270,6 @@ describe("the key cache", () => {
     state.time += 11 * minute;
     expect(await keys.resolve("k1")).toEqual([]);
     expect(await keys.resolve("k2")).toHaveLength(1);
-
-    state.entries = [];
-    state.time += 11 * minute;
-    expect(await keys.resolve("k2")).toEqual([]);
   });
 
   it("keeps the old set through a failed read, but only until it is an hour old", async () => {
@@ -292,15 +288,34 @@ describe("the key cache", () => {
     expect(await keys.resolve("k1")).toHaveLength(1);
   });
 
-  it("treats a reply that is not a key set as a failed read, and an empty key set as the issuer's word", async () => {
+  it("treats a reply that is not a key set as a failed read", async () => {
     const { keys, state } = cache(publicJWK("k1", signer.publicKey));
     expect(await keys.resolve("k1")).toHaveLength(1);
     state.malformed = true;
     state.time += 11 * minute;
     expect(await keys.resolve("k1")).toHaveLength(1);
-    state.malformed = false;
+  });
+
+  it("keeps the held set when a 200 holds no usable key, counting it as a failed read for the hour", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    expect(await keys.resolve("k1")).toHaveLength(1);
     state.entries = [];
+    state.time += 11 * minute;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    expect(state.calls).toBe(2);
+    state.entries = [{ alg: "RS256", kid: "k1", kty: "RSA", n: "AQAB", e: "AQAB" }];
     state.time += 11 * second;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    expect(state.calls).toBe(3);
+    state.time += 50 * minute;
+    expect(await keys.resolve("k1")).toEqual([]);
+    state.entries = [publicJWK("k1", signer.publicKey)];
+    state.time += 11 * second;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+  });
+
+  it("does not trust a first read that holds no usable key", async () => {
+    const { keys } = cache();
     expect(await keys.resolve("k1")).toEqual([]);
   });
 
