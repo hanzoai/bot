@@ -102,6 +102,38 @@ export function publicKeys(jwks: unknown): Map<string, Uint8Array[]> {
   return out;
 }
 
+/**
+ * The body of `response` as text, or undefined when it holds more than `max` bytes. The read stops
+ * and the connection is dropped at the first byte past the cap, so an issuer that streams without
+ * end costs `max` bytes of memory, not the whole stream.
+ */
+export async function readCapped(response: Response, max: number): Promise<string | undefined> {
+  const declared = Number(response.headers.get("content-length"));
+  if (declared > max) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) {
+    return undefined;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.length;
+    if (size > max) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export type KeysOptions = {
   fetch?: typeof fetch;
   now?: () => number;
@@ -150,12 +182,16 @@ export class Keys {
 
   async #read(): Promise<void> {
     try {
-      const response = await this.#fetch(this.#uri, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      // A redirect is an answer from somewhere the configured URL did not name: it is an error.
+      const response = await this.#fetch(this.#uri, {
+        redirect: "error",
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       if (!response.ok) {
         return;
       }
-      const body = await response.text();
-      if (body.length > MAX_JWKS_BYTES) {
+      const body = await readCapped(response, MAX_JWKS_BYTES);
+      if (body === undefined) {
         return;
       }
       const document: unknown = JSON.parse(body);
