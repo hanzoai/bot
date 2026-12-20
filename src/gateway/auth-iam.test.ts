@@ -150,6 +150,15 @@ describe("validateIamToken", () => {
     expect((await validateIamToken("not-a-jwt", config())).ok).toBe(false);
   });
 
+  it("a token with no expiry is refused, however it is signed", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const forever = mint(signer.secretKey, { sub: "u", orgs: [{ org: "a" }], iss: issuer, iat: now });
+    expect(await validateIamToken(forever, config())).toEqual({
+      ok: false,
+      reason: "iam_signature_invalid",
+    });
+  });
+
   it("an RS256, ES256 or EdDSA token is refused whatever key signed it", async () => {
     const now = Math.floor(Date.now() / 1000);
     for (const alg of ["RS256", "ES256", "EdDSA", "HS256", "none"]) {
