@@ -177,3 +177,128 @@ describe("a JWK that is not an ML-DSA-65 AKP signing key resolves to no key", ()
     await expect(verify(mint(signer.secretKey, claims()), keys, rules)).resolves.toBeTruthy();
   });
 });
+
+describe("the key cache", () => {
+  const second = 1000;
+  const minute = 60 * second;
+
+  function cache(...entries: unknown[]) {
+    const state = {
+      calls: 0,
+      down: false,
+      entries,
+      gate: null as Promise<void> | null,
+      malformed: false,
+      time: 1_700_000_000_000,
+    };
+    const fetchImpl = (async () => {
+      state.calls += 1;
+      if (state.gate) {
+        await state.gate;
+      }
+      if (state.down) {
+        return new Response("down", { status: 503 });
+      }
+      if (state.malformed) {
+        return Response.json({ error: "not a key set" });
+      }
+      return Response.json({ keys: state.entries });
+    }) as typeof fetch;
+    const keys = new Keys("https://keys.test/jwks", { fetch: fetchImpl, now: () => state.time });
+    return { keys, state };
+  }
+
+  it("holds the set for its TTL and does not read again for a kid it has", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    state.time += 9 * minute;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    expect(state.calls).toBe(1);
+  });
+
+  it("reads again for an unknown kid at most once per floor, whether or not the read worked", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    expect(await keys.resolve("k2")).toEqual([]);
+    expect(state.calls).toBe(1);
+    state.time += 9 * second;
+    expect(await keys.resolve("k2")).toEqual([]);
+    expect(await keys.resolve("k3")).toEqual([]);
+    expect(state.calls).toBe(1);
+    state.entries.push(publicJWK("k2", stranger.publicKey));
+    state.time += second;
+    expect(await keys.resolve("k2")).toHaveLength(1);
+    expect(state.calls).toBe(2);
+
+    const failing = cache();
+    failing.state.down = true;
+    expect(await failing.keys.resolve("k1")).toEqual([]);
+    expect(await failing.keys.resolve("k1")).toEqual([]);
+    expect(failing.state.calls).toBe(1);
+    failing.state.time += 10 * second;
+    await failing.keys.resolve("k1");
+    expect(failing.state.calls).toBe(2);
+  });
+
+  it("reads once for any number of concurrent requests for an unknown kid", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    let release = () => {};
+    state.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = Array.from({ length: 8 }, (_, i) => keys.resolve(`unknown-${i}`));
+    await Promise.resolve();
+    release();
+    expect(await Promise.all(pending)).toEqual(Array.from({ length: 8 }, () => []));
+    expect(state.calls).toBe(1);
+  });
+
+  it("stops trusting a key the issuer stopped publishing once the set is read again", async () => {
+    const { keys, state } = cache(
+      publicJWK("k1", signer.publicKey),
+      publicJWK("k2", stranger.publicKey),
+    );
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    state.entries = [publicJWK("k2", stranger.publicKey)];
+    state.time += 11 * minute;
+    expect(await keys.resolve("k1")).toEqual([]);
+    expect(await keys.resolve("k2")).toHaveLength(1);
+
+    state.entries = [];
+    state.time += 11 * minute;
+    expect(await keys.resolve("k2")).toEqual([]);
+  });
+
+  it("keeps the old set through a failed read, but only until it is an hour old", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    state.down = true;
+    state.time += 11 * minute;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    expect(state.calls).toBe(2);
+    state.time += 40 * minute;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    state.time += 10 * minute;
+    expect(await keys.resolve("k1")).toEqual([]);
+    state.down = false;
+    state.time += 10 * second;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+  });
+
+  it("treats a reply that is not a key set as a failed read, and an empty key set as the issuer's word", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    state.malformed = true;
+    state.time += 11 * minute;
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    state.malformed = false;
+    state.entries = [];
+    state.time += 11 * second;
+    expect(await keys.resolve("k1")).toEqual([]);
+  });
+
+  it("resolves an empty kid to nothing without reading", async () => {
+    const { keys, state } = cache(publicJWK("k1", signer.publicKey));
+    expect(await keys.resolve("")).toEqual([]);
+    expect(state.calls).toBe(0);
+  });
+});

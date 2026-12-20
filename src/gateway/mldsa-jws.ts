@@ -17,8 +17,10 @@ const SIGNATURE_BYTES = 3309;
 const MAX_JWKS_BYTES = 1 << 20;
 /** How long a fetched key set is served before it is read again. */
 const KEYS_TTL_MS = 10 * 60 * 1000;
-/** The least time between two reads of the key set, so an unknown `kid` cannot drive the fetch rate. */
-const KEYS_COOLDOWN_MS = 30 * 1000;
+/** The least time between two reads of the key set, whether the last one worked or not. */
+const KEYS_FLOOR_MS = 10 * 1000;
+/** Keys not confirmed by a read for this long are not served: a failing issuer cannot keep a revoked key alive. */
+const KEYS_STALE_MS = Math.max(4 * KEYS_TTL_MS, 60 * 60 * 1000);
 const FETCH_TIMEOUT_MS = 5000;
 
 export class TokenError extends Error {
@@ -100,34 +102,55 @@ export function publicKeys(jwks: unknown): Map<string, Uint8Array[]> {
   return out;
 }
 
-/** A JWKS URL's signing keys, read at most once per cooldown and served stale if the read fails. */
+export type KeysOptions = {
+  fetch?: typeof fetch;
+  now?: () => number;
+};
+
+/**
+ * A JWKS URL's signing keys. The set is read again when its TTL has passed or a `kid` is not in it,
+ * never twice inside the floor (a read that failed counts), and by one request at a time. A read
+ * that works replaces the set, so a key the issuer stopped publishing stops verifying; one that
+ * fails keeps the old set only until it is KEYS_STALE_MS old, then nothing resolves.
+ */
 export class Keys {
   #byKid = new Map<string, Uint8Array[]>();
-  #fetched = 0;
+  #fetched: number | null = null;
   #inflight: Promise<void> | null = null;
-  #read = 0;
+  #tried: number | null = null;
+  readonly #fetch: typeof fetch;
+  readonly #now: () => number;
   readonly #uri: string;
 
-  constructor(uri: string) {
+  constructor(uri: string, options: KeysOptions = {}) {
     this.#uri = uri;
+    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#now = options.now ?? Date.now;
   }
 
   async resolve(kid: string): Promise<Uint8Array[]> {
-    const now = Date.now();
-    const fresh = this.#fetched !== 0 && now - this.#fetched < KEYS_TTL_MS;
-    if (!(fresh && this.#byKid.has(kid)) && now - this.#read >= KEYS_COOLDOWN_MS) {
-      this.#read = now;
-      this.#inflight ??= this.#fetch().finally(() => {
+    if (kid === "") {
+      return [];
+    }
+    const now = this.#now();
+    const fresh = this.#fetched !== null && now - this.#fetched < KEYS_TTL_MS;
+    const due = this.#tried === null || now - this.#tried >= KEYS_FLOOR_MS;
+    if (!(fresh && this.#byKid.has(kid)) && due) {
+      this.#tried = now;
+      this.#inflight ??= this.#read().finally(() => {
         this.#inflight = null;
       });
     }
     await this.#inflight;
+    if (this.#fetched === null || this.#now() - this.#fetched >= KEYS_STALE_MS) {
+      return [];
+    }
     return this.#byKid.get(kid) ?? [];
   }
 
-  async #fetch(): Promise<void> {
+  async #read(): Promise<void> {
     try {
-      const response = await fetch(this.#uri, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const response = await this.#fetch(this.#uri, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!response.ok) {
         return;
       }
@@ -135,13 +158,14 @@ export class Keys {
       if (body.length > MAX_JWKS_BYTES) {
         return;
       }
-      const keys = publicKeys(JSON.parse(body));
-      if (keys.size > 0) {
-        this.#byKid = keys;
-        this.#fetched = Date.now();
+      const document: unknown = JSON.parse(body);
+      if (!Array.isArray((document as { keys?: unknown } | null)?.keys)) {
+        return;
       }
+      this.#byKid = publicKeys(document);
+      this.#fetched = this.#now();
     } catch {
-      // The set already held keeps serving: a rotation is additive, so a failed read costs one retry.
+      // The set already held keeps serving until it is KEYS_STALE_MS old.
     }
   }
 }
