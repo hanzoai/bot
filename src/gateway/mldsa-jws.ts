@@ -142,8 +142,8 @@ export type KeysOptions = {
 /**
  * A JWKS URL's signing keys. The set is read again when its TTL has passed or a `kid` is not in it,
  * never twice inside the floor (a read that failed counts), and by one request at a time. A read
- * that works replaces the set, so a key the issuer stopped publishing stops verifying; one that
- * fails keeps the old set only until it is KEYS_STALE_MS old, then nothing resolves.
+ * that yields keys replaces the set, so a key the issuer stopped publishing stops verifying; one that
+ * fails, or yields no key, keeps the old set only until it is KEYS_STALE_MS old, then nothing resolves.
  */
 export class Keys {
   #byKid = new Map<string, Uint8Array[]>();
@@ -198,7 +198,13 @@ export class Keys {
       if (!Array.isArray((document as { keys?: unknown } | null)?.keys)) {
         return;
       }
-      this.#byKid = publicKeys(document);
+      const next = publicKeys(document);
+      if (next.size === 0) {
+        // An answer with no usable key is not the issuer's key set: it neither replaces the set held
+        // nor confirms it, so the held keys age toward KEYS_STALE_MS like after any failed read.
+        return;
+      }
+      this.#byKid = next;
       this.#fetched = this.#now();
     } catch {
       // The set already held keeps serving until it is KEYS_STALE_MS old.
