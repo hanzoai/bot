@@ -35,7 +35,15 @@ async function keysFor(...entries: unknown[]): Promise<Keys> {
 }
 
 afterAll(() =>
-  Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve())))),
+  Promise.all(
+    servers.map(
+      (s) =>
+        new Promise<void>((resolve) => {
+          s.closeAllConnections();
+          s.close(() => resolve());
+        }),
+    ),
+  ),
 );
 
 describe("an ML-DSA-65 token", () => {
@@ -300,5 +308,84 @@ describe("the key cache", () => {
     const { keys, state } = cache(publicJWK("k1", signer.publicKey));
     expect(await keys.resolve("")).toEqual([]);
     expect(state.calls).toBe(0);
+  });
+});
+
+/** A loopback server answering with `handler`; returns the URL to read. */
+async function serveWith(handler: Parameters<typeof createServer>[1]): Promise<string> {
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(server);
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/jwks`;
+}
+
+describe("the key set fetch", () => {
+  const published = JSON.stringify({ keys: [publicJWK("k1", signer.publicKey)] });
+
+  it("asks the transport to fail on a redirect", async () => {
+    const seen: (RequestInit | undefined)[] = [];
+    const keys = new Keys("https://keys.test/jwks", {
+      fetch: (async (_input: unknown, init?: RequestInit) => {
+        seen.push(init);
+        return Response.json({ keys: [publicJWK("k1", signer.publicKey)] });
+      }) as typeof fetch,
+    });
+    expect(await keys.resolve("k1")).toHaveLength(1);
+    expect(seen[0]?.redirect).toBe("error");
+  });
+
+  it("takes no key from a URL that redirects, and never visits where it points", async () => {
+    let visited = 0;
+    const target = await serveWith((_req, res) => {
+      visited += 1;
+      res.writeHead(200, { "Content-Type": "application/json" }).end(published);
+    });
+    const redirecting = await serveWith((_req, res) => {
+      res.writeHead(302, { Location: target }).end();
+    });
+    expect(await new Keys(redirecting).resolve("k1")).toEqual([]);
+    expect(visited).toBe(0);
+    expect(await new Keys(target).resolve("k1")).toHaveLength(1);
+  });
+
+  it("stops reading at 1 MiB: a body that never ends yields no keys and the connection is dropped", async () => {
+    let sent = 0;
+    let dropped!: () => void;
+    const closed = new Promise<void>((resolve) => (dropped = resolve));
+    const uri = await serveWith((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      const chunk = Buffer.alloc(64 * 1024, 0x20);
+      const timer = setInterval(() => {
+        if (!res.destroyed) {
+          sent += chunk.length;
+          res.write(chunk);
+        }
+      }, 0);
+      res.on("close", () => {
+        clearInterval(timer);
+        dropped();
+      });
+    });
+    expect(await new Keys(uri).resolve("k1")).toEqual([]);
+    await closed;
+    expect(sent).toBeGreaterThan(1 << 20);
+    expect(sent).toBeLessThan(16 << 20);
+  });
+
+  it("refuses a body whose declared length is over the cap without reading it", async () => {
+    const big = JSON.stringify({ keys: [], pad: "x".repeat((1 << 20) + 1) });
+    const uri = await serveWith((_req, res) => {
+      res
+        .writeHead(200, { "Content-Length": Buffer.byteLength(big), "Content-Type": "application/json" })
+        .end(big);
+    });
+    expect(await new Keys(uri).resolve("k1")).toEqual([]);
+  });
+
+  it("reads a set that fits", async () => {
+    const uri = await serveWith((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(published);
+    });
+    expect(await new Keys(uri).resolve("k1")).toHaveLength(1);
   });
 });
