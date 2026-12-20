@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { keypair, mint, publicJWK } from "../test-helpers/iam-mldsa.js";
 import { authorizeGatewayConnect } from "./auth.js";
 import { callerOrg } from "./bots-http.js";
 import type { NodeSession } from "./node-registry.js";
@@ -16,14 +16,11 @@ import { mayWatch } from "./vnc-tickets.js";
 
 let server: Server;
 let issuer = "";
-let sign: (
-  claims: Record<string, unknown>,
-  opts?: { iss?: string; aud?: string },
-) => Promise<string>;
+let sign: (claims: Record<string, unknown>, opts?: { iss?: string; aud?: string }) => string;
 
 beforeAll(async () => {
-  const { privateKey, publicKey } = await generateKeyPair("RS256");
-  const jwk = { ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256", use: "sig" };
+  const { secretKey, publicKey } = keypair();
+  const jwk = publicJWK("k1", publicKey);
   server = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/.well-known/openid-configuration") {
@@ -39,14 +36,16 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  sign = (claims, opts = {}) =>
-    new SignJWT(claims)
-      .setProtectedHeader({ alg: "RS256", kid: "k1" })
-      .setIssuer(opts.iss ?? issuer)
-      .setAudience(opts.aud ?? "hanzo-bot")
-      .setIssuedAt()
-      .setExpirationTime("5m")
-      .sign(privateKey);
+  sign = (claims, opts = {}) => {
+    const now = Math.floor(Date.now() / 1000);
+    return mint(secretKey, {
+      ...claims,
+      iss: opts.iss ?? issuer,
+      aud: opts.aud ?? "hanzo-bot",
+      iat: now,
+      exp: now + 300,
+    });
+  };
 });
 
 afterAll(() => new Promise<void>((r) => server.close(() => r())));

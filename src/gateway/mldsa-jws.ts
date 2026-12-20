@@ -146,16 +146,6 @@ export class Keys {
   }
 }
 
-/** The `alg` the token's header names, or undefined when the header is not one. */
-export function headerAlg(token: string): string | undefined {
-  try {
-    const alg = record(token.split(".")[0] ?? "").alg;
-    return typeof alg === "string" ? alg : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Verify a compact JWS signed ML-DSA-65 and return its claims. Throws a
  * TokenError for anything that is not exactly that: another `alg`, no `kid`, a

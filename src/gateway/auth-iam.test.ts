@@ -1,6 +1,5 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { keypair, mint, publicJWK } from "../test-helpers/iam-mldsa.js";
 import { clearJwksCache, validateIamToken } from "./auth-iam.js";
@@ -12,18 +11,14 @@ import { clearJwksCache, validateIamToken } from "./auth-iam.js";
 
 let server: Server;
 let issuer = "";
-let key: CryptoKey;
-const mldsa = keypair();
+const signer = keypair();
 
 beforeAll(async () => {
-  const pair = await generateKeyPair("RS256");
-  key = pair.privateKey;
-  const jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256", use: "sig" };
   server = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify(
-        req.url === "/v1/iam/.well-known/jwks" ? { keys: [jwk, publicJWK("m1", mldsa.publicKey)] } : {},
+        req.url === "/v1/iam/.well-known/jwks" ? { keys: [publicJWK("k1", signer.publicKey)] } : {},
       ),
     );
   });
@@ -38,15 +33,16 @@ const config = () => ({ serverUrl: `${issuer}/`, clientId: "hanzo-bot", orgName:
 
 function sign(
   claims: Record<string, unknown>,
-  opts: { iss?: string; aud?: string; exp?: string | number } = {},
+  opts: { iss?: string; aud?: string; exp?: number; secretKey?: Uint8Array } = {},
 ) {
-  return new SignJWT(claims)
-    .setProtectedHeader({ alg: "RS256", kid: "k1" })
-    .setIssuer(opts.iss ?? issuer)
-    .setAudience(opts.aud ?? "hanzo-bot")
-    .setIssuedAt()
-    .setExpirationTime(opts.exp ?? "5m")
-    .sign(key);
+  const now = Math.floor(Date.now() / 1000);
+  return mint(opts.secretKey ?? signer.secretKey, {
+    ...claims,
+    iss: opts.iss ?? issuer,
+    aud: opts.aud ?? "hanzo-bot",
+    iat: now,
+    exp: opts.exp ?? now + 300,
+  });
 }
 
 describe("validateIamToken", () => {
@@ -146,53 +142,26 @@ describe("validateIamToken", () => {
     expect(
       await validateIamToken(await sign({ sub: "u", orgs: [{ org: "a" }] }, { exp: 1 }), config()),
     ).toEqual({ ok: false, reason: "iam_token_expired" });
-    const other = await generateKeyPair("RS256");
-    const forged = await new SignJWT({ sub: "u", orgs: [{ org: "a" }] })
-      .setProtectedHeader({ alg: "RS256", kid: "k1" })
-      .setIssuer(issuer)
-      .setExpirationTime("5m")
-      .sign(other.privateKey);
-    expect((await validateIamToken(forged, config())).ok).toBe(false);
-    expect((await validateIamToken("not-a-jwt", config())).ok).toBe(false);
-  });
-});
-
-describe("validateIamToken on an ML-DSA-65 token", () => {
-  const signed = (claims: Record<string, unknown>, over: Record<string, unknown> = {}) =>
-    mint(
-      mldsa.secretKey,
-      {
-        iss: issuer,
-        aud: "hanzo-bot",
-        iat: Math.floor(Date.now() / 1000),
-        exp: Math.floor(Date.now() / 1000) + 300,
-        ...claims,
-        ...over,
-      },
-      { header: { kid: "m1" } },
-    );
-
-  it("reads a person's home org and membership from the published AKP key", async () => {
-    const r = await validateIamToken(
-      signed({ sub: "0b5e-uuid", owner: "hanzo", orgs: [{ org: "acme" }, { org: "globex" }] }),
-      config(),
-    );
-    expect(r).toMatchObject({ ok: true, userId: "0b5e-uuid", owner: "acme", orgIds: ["acme", "globex"] });
-  });
-
-  it("refuses another brand's issuer, an expired token and a key the JWKS never published", async () => {
-    expect(await validateIamToken(signed({ sub: "u" }, { iss: "https://lux.id" }), config())).toEqual({
-      ok: false,
-      reason: "iam_signature_invalid",
-    });
-    expect(await validateIamToken(signed({ sub: "u" }, { exp: 1 }), config())).toEqual({
-      ok: false,
-      reason: "iam_token_expired",
-    });
-    const forged = mint(keypair().secretKey, { sub: "u", iss: issuer, exp: Math.floor(Date.now() / 1000) + 300 }, { header: { kid: "m1" } });
+    const forged = sign({ sub: "u", orgs: [{ org: "a" }] }, { secretKey: keypair().secretKey });
     expect(await validateIamToken(forged, config())).toEqual({
       ok: false,
       reason: "iam_signature_invalid",
     });
+    expect((await validateIamToken("not-a-jwt", config())).ok).toBe(false);
+  });
+
+  it("an RS256, ES256 or EdDSA token is refused whatever key signed it", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    for (const alg of ["RS256", "ES256", "EdDSA", "HS256", "none"]) {
+      const head = Buffer.from(JSON.stringify({ alg, kid: "k1", typ: "JWT" })).toString("base64url");
+      const body = Buffer.from(
+        JSON.stringify({ sub: "u", orgs: [{ org: "a" }], iss: issuer, exp: now + 300 }),
+      ).toString("base64url");
+      const sig = Buffer.alloc(alg === "none" ? 0 : 256, 1).toString("base64url");
+      expect(await validateIamToken(`${head}.${body}.${sig}`, config())).toEqual({
+        ok: false,
+        reason: "iam_signature_invalid",
+      });
+    }
   });
 });

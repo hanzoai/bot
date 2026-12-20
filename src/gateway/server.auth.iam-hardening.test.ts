@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { rawDataToString } from "../infra/ws.js";
+import { keypair, mint, publicJWK } from "../test-helpers/iam-mldsa.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { clearJwksCache } from "./auth-iam.js";
 import { PROTOCOL_VERSION } from "./protocol/index.js";
@@ -151,24 +151,23 @@ describe("gateway IAM hardening regression", () => {
   let jwksUrl = "";
   let upstreamServer: Server;
   let upstreamUrl = "";
-  let validPrivateKey: CryptoKey;
-  let forgedPrivateKey: CryptoKey;
+  let validPrivateKey: Uint8Array;
+  let forgedPrivateKey: Uint8Array;
   let gatewayPort = 0;
   let closeGateway: (() => Promise<void>) | undefined;
   let prevEnv: Record<string, string | undefined>;
 
   function signJwt(
-    key: CryptoKey,
+    key: Uint8Array,
     claims: Record<string, unknown>,
-    opts: { iss: string; exp?: string | number; kid?: string },
+    opts: { iss: string; exp?: number; kid?: string },
   ) {
-    return new SignJWT(claims)
-      .setProtectedHeader({ alg: "RS256", kid: opts.kid ?? "k-primary" })
-      .setIssuer(opts.iss)
-      .setAudience("hanzo-bot")
-      .setIssuedAt()
-      .setExpirationTime(opts.exp ?? "5m")
-      .sign(key);
+    const now = Math.floor(Date.now() / 1000);
+    return mint(
+      key,
+      { ...claims, iss: opts.iss, aud: "hanzo-bot", iat: now, exp: opts.exp ?? now + 300 },
+      { header: { kid: opts.kid ?? "k-primary" } },
+    );
   }
 
   beforeAll(async () => {
@@ -181,17 +180,11 @@ describe("gateway IAM hardening regression", () => {
     };
     delete process.env.BOT_GATEWAY_TOKEN;
 
-    const primaryPair = await generateKeyPair("RS256");
-    validPrivateKey = primaryPair.privateKey;
-    const primaryJwk = {
-      ...(await exportJWK(primaryPair.publicKey)),
-      kid: "k-primary",
-      alg: "RS256",
-      use: "sig",
-    };
+    const primaryPair = keypair();
+    validPrivateKey = primaryPair.secretKey;
+    const primaryJwk = publicJWK("k-primary", primaryPair.publicKey);
 
-    const forgedPair = await generateKeyPair("RS256");
-    forgedPrivateKey = forgedPair.privateKey;
+    forgedPrivateKey = keypair().secretKey;
 
     jwksServer = createServer((req, res) => {
       res.setHeader("Content-Type", "application/json");

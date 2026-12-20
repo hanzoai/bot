@@ -375,7 +375,6 @@
     "https-proxy-agent": "catalog:",
     "ipaddr.js": "catalog:",
     "jiti": "catalog:",
-    "jose": "catalog:",
     "json5": "catalog:",
     "jszip": "catalog:",
     "kysely": "^0.29.5",

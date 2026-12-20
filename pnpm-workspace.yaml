@@ -97,7 +97,6 @@ catalog:
   'https-proxy-agent': '^9.1.0'
   'ipaddr.js': '^2.5.0'
   'jiti': '^2.7.0'
-  'jose': '^6.2.10'
   'json5': '^2.2.3'
   'jszip': '^3.10.1'
   'linkedom': '^0.18.13'
