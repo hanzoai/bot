@@ -603,9 +603,12 @@ RUN set -eux; \
     find "${HOME}" -xtype l -delete; \
     [ -z "$(find "${HOME}" -xtype l)" ]; \
     [ "$(readlink -f "${HOME}/.zshrc")" = "${HOME}/.ellipsis/packages/zsh/platform/linux/zshrc" ]; \
+    sed -i 's|^\. "\$HOME/\.local/bin/env"$|[ -f "$HOME/.local/bin/env" ] \&\& source "$HOME/.local/bin/env"|' "${HOME}/.ellipsis/packages/zsh/platform/linux/zshrc"; \
+    find "${HOME}/.zsh/plugins/theme" -name '*.zsh' -exec sed -i 's|\$(emoticon)|$( (( $+commands[emoticon] )) \&\& emoticon )|g' {} +; \
     [ -f "${HOME}/.vimrc" ]; \
     [ -f "${HOME}/.tmux.conf" ]; \
-    zsh -ic true; \
+    err="$(zsh -lic 'false; _rprompt >/dev/null' 2>&1)"; \
+    [ -z "$err" ] || { echo "zsh startup/rprompt warnings: $err" >&2; exit 1; }; \
     [ -s "${HOME}/.zsh/cache/zcompdump" ]; \
     zsh -lc 'f=$(mktemp) && rm "$f"'
 
